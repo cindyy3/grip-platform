@@ -5,18 +5,32 @@ import cadquery as cq
 
 @dataclass
 class Groove:
-    """One finger rest, carved by subtracting a sphere."""
-    height: float          # mm from tip end of the grip (along Z)
+    """One finger rest, carved by subtracting an egg-shaped cutter (ellipsoid).
+
+    The cutter is stretched in the direction the finger points, because a
+    fingertip pad's contact patch is longer than it is wide. `tilt` rotates it
+    to match the finger: 0 = along the pen, 90 = straight across the pen.
+    """
+    height: float          # mm from tip end of the grip (along Z) to the groove center
     angle: float           # degrees around the pen
     depth: float = 2.5     # how deep the groove cuts into the surface, mm
-    width: float = 14.0    # roughly finger-pad width, mm (sphere diameter)
+    width: float = 14.0    # across the finger pad, mm
+    length: float = 20.0   # along the finger pad (the way the finger points), mm
+    tilt: float = 0.0      # degrees; 0 = finger along the pen, 90 = across it
+
+    @property
+    def half_len(self) -> float:
+        """How far the groove reaches up/down the pen from its center (accounts for tilt)."""
+        t = math.radians(self.tilt)
+        return math.hypot(self.length / 2 * math.cos(t), self.width / 2 * math.sin(t))
 
 
 @dataclass
 class GripParams:
     pen_diameter: float = 8    # measured by the therapist, mm
     interference: float = 0.6      # hole is this much smaller so soft TPU squeezes on
-    outer_diameter: float = 24.0   # thicker = less grip force needed
+    outer_diameter: float = 20.0   # thicker = less grip force; ergonomic pens are ~13-17 mm,
+                                   # go thicker (22-26) only for very weak hands
     top_diameter: float | None = None  # set to taper the grip; None = straight
     length: float | None = None    # None = auto-fit to the grooves (recommended)
     margin_below: float = 8.0      # plain grip below the lowest finger, mm
@@ -25,9 +39,12 @@ class GripParams:
     end_fillet: float = 3.0        # rounds the ends so nothing digs into skin
     min_wall: float = 2.0          # thinnest allowed wall (printability)
     grooves: list[Groove] = field(default_factory=lambda: [
-        Groove(height=15, angle=0, depth=4),      # thumb
-        Groove(height=17, angle=120),    # index finger
-        Groove(height=12, angle=230),    # middle finger (side support)
+        # tilt values are placeholder guesses for a typical tripod grip
+        Groove(height=15, angle=0, depth=4, tilt=45),   # thumb: crosses diagonally
+        Groove(height=17, angle=120, tilt=20),          # index: mostly along the pen
+        # middle: pen rests on the SIDE of the last segment, not the pad,
+        # so this is a shallow, wide cradle rather than a fingertip pocket
+        Groove(height=12, angle=230, depth=1.5, width=16, length=22, tilt=70),
     ])
 
 
@@ -40,8 +57,8 @@ def fit_length(p: GripParams) -> GripParams:
     """
     if p.length is not None or not p.grooves:
         return p
-    lowest = min(g.height - g.width / 2 for g in p.grooves)
-    highest = max(g.height + g.width / 2 for g in p.grooves)
+    lowest = min(g.height - g.half_len for g in p.grooves)
+    highest = max(g.height + g.half_len for g in p.grooves)
     shift = p.margin_below - lowest
     grooves = [replace(g, height=g.height + shift) for g in p.grooves]
     length = (highest - lowest) + p.margin_below + p.margin_above
@@ -57,16 +74,31 @@ def check(p: GripParams) -> list[str]:
         wall = outer_r - g.depth - hole_r
         if wall < p.min_wall:
             problems.append(f"groove {i}: wall only {wall:.1f} mm (min {p.min_wall})")
-        if not (g.width / 2 <= g.height <= p.length - g.width / 2):
+        if g.length < g.width:
+            problems.append(f"groove {i}: length should be >= width (finger pads are longer than wide)")
+        if not (g.half_len <= g.height <= p.length - g.half_len):
             problems.append(f"groove {i}: runs off the end of the grip")
     if p.grooves:
-        plain_top = p.length - max(g.height + g.width / 2 for g in p.grooves)
+        plain_top = p.length - max(g.height + g.half_len for g in p.grooves)
         if plain_top > p.max_plain_top:
             problems.append(f"{plain_top:.0f} mm of plain grip above the fingers "
                             f"(max {p.max_plain_top:.0f}); shorten length or use length=None")
     if p.end_fillet * 2 >= outer_r - hole_r:
         problems.append("end_fillet too large for the wall thickness")
     return problems
+
+
+def ellipsoid(width: float, length: float) -> cq.Workplane:
+    """Egg shape centered at the origin: `width` across, `length` along Z.
+
+    Made by drawing half an ellipse and spinning it around the Z axis.
+    """
+    return (
+        cq.Workplane("XZ")
+        .ellipseArc(width / 2, length / 2, angle1=-90, angle2=90, startAtCurrent=False)
+        .close()
+        .revolve(360, (0, 0, 0), (0, 1, 0))
+    )
 
 
 def build(p: GripParams) -> cq.Workplane:
@@ -83,15 +115,16 @@ def build(p: GripParams) -> cq.Workplane:
     # 2. Round both ends
     body = body.edges().fillet(p.end_fillet)
 
-    # 3. Carve each finger groove by subtracting a sphere
+    # 3. Carve each finger groove by subtracting an ellipsoid
     for g in p.grooves:
         # outer radius at this height (handles taper)
         r_here = r_bottom + (r_top - r_bottom) * (g.height / p.length)
-        sphere_r = g.width / 2
-        dist = r_here + sphere_r - g.depth   # sphere center distance from axis
-        a = math.radians(g.angle)
-        cutter = cq.Workplane("XY").sphere(sphere_r).translate(
-            (dist * math.cos(a), dist * math.sin(a), g.height)
+        dist = r_here + g.width / 2 - g.depth   # cutter center distance from axis
+        cutter = (
+            ellipsoid(g.width, g.length)
+            .rotate((0, 0, 0), (1, 0, 0), g.tilt)        # tilt to match the finger direction
+            .translate((dist, 0, g.height))              # push into the surface at this height
+            .rotate((0, 0, 0), (0, 0, 1), g.angle)       # swing around the pen to this finger
         )
         body = body.cut(cutter)
 
@@ -115,4 +148,4 @@ def generate(p: GripParams, out_path: str = "grip.stl") -> None:
 
 if __name__ == "__main__":
     # Example: patient with weak grip, slightly tapered grip
-    generate(GripParams(pen_diameter=10.5, outer_diameter=26, top_diameter=22))
+    generate(GripParams(pen_diameter=10.5, outer_diameter=22))
