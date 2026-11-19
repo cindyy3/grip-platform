@@ -1,0 +1,10 @@
+{
+  "_note": "Mirror of pen_default for a left-handed grip: angles and tilts flipped. A simplification; real left-handed grips vary.",
+  "pen_diameter": 8,
+  "outer_diameter": 20,
+  "grooves": [
+    {"_note": "thumb", "height": 15, "angle": 0, "depth": 4, "tilt": -45},
+    {"_note": "index", "height": 17, "angle": 240, "tilt": -20},
+    {"_note": "middle", "height": 12, "angle": 130, "depth": 1.5, "width": 16, "length": 22, "tilt": -70}
+  ]
+}

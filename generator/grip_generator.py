@@ -1,5 +1,8 @@
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace, asdict
+from pathlib import Path
+import json
 import math
+import sys
 import cadquery as cq
 
 
@@ -146,6 +149,61 @@ def generate(p: GripParams, out_path: str = "grip.stl") -> None:
           f"hole {p.pen_diameter - p.interference:.1f} mm")
 
 
+def _clean(d: dict, cls, where: str) -> dict:
+    """Drop "_note"-style keys and reject unknown setting names with a clear message."""
+    if not isinstance(d, dict):
+        raise ValueError(f"{where}: expected an object like {{...}}, got {type(d).__name__}")
+    allowed = {f.name for f in fields(cls)}
+    d = {k: v for k, v in d.items() if not k.startswith("_")}
+    unknown = sorted(set(d) - allowed)
+    if unknown:
+        raise ValueError(f"{where}: unknown setting(s) {unknown}. "
+                         f"Valid settings: {sorted(allowed)}")
+    return d
+
+
+def params_from_dict(d: dict) -> GripParams:
+    """Turn JSON-style data into GripParams (what the iOS app / backend will send)."""
+    d = _clean(d, GripParams, "grip settings")
+    if "grooves" in d:
+        grooves = []
+        for i, g in enumerate(d["grooves"]):
+            g = _clean(g, Groove, f"groove {i}")
+            missing = [k for k in ("height", "angle") if k not in g]
+            if missing:
+                raise ValueError(f"groove {i}: missing required setting(s) {missing}")
+            grooves.append(Groove(**g))
+        d["grooves"] = grooves
+    return GripParams(**d)
+
+
+def params_to_dict(p: GripParams) -> dict:
+    """GripParams -> plain dict, ready for json.dump."""
+    return asdict(p)
+
+
+def load_params(path: str | Path) -> GripParams:
+    with open(path) as f:
+        try:
+            data = json.load(f)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{path}: not valid JSON ({e})") from None
+    return params_from_dict(data)
+
+
 if __name__ == "__main__":
-    # Example: patient with weak grip, slightly tapered grip
-    generate(GripParams(pen_diameter=10.5, outer_diameter=22))
+    # Usage:
+    #   python grip_generator.py               
+    #   python grip_generator.py examples/foo.json
+    #   python grip_generator.py examples/foo.json out.stl
+    try:
+        if len(sys.argv) > 1:
+            settings = Path(sys.argv[1])
+            params = load_params(settings)
+            out = sys.argv[2] if len(sys.argv) > 2 else settings.stem + ".stl"
+        else:
+            params, out = GripParams(), "grip.stl"
+        generate(params, out)
+    except (ValueError, FileNotFoundError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)

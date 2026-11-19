@@ -1,0 +1,11 @@
+{
+  "_note": "Thicker, slightly tapered grip for very weak hands. Needs less pinch force.",
+  "pen_diameter": 10.5,
+  "outer_diameter": 26,
+  "top_diameter": 24,
+  "grooves": [
+    {"_note": "thumb", "height": 15, "angle": 0, "depth": 4, "tilt": 45},
+    {"_note": "index", "height": 17, "angle": 120, "depth": 3, "tilt": 20},
+    {"_note": "middle", "height": 12, "angle": 230, "depth": 1.5, "width": 16, "length": 22, "tilt": 70}
+  ]
+}
