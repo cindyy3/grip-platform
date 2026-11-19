@@ -2,3 +2,5 @@
 __pycache__/
 *.stl
 .DS_Store
+xcuserdata/
+DerivedData/
