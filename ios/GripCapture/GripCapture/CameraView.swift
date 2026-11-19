@@ -3,6 +3,9 @@
 //  GripCapture
 //
 //  Live camera feed using ARKit (through RealityKit's ARView).
+//  ARKit also tracks where the phone is in space every frame. We don't use that
+//  yet, but milestone 6 (the 3D sweep) depends on it.
+//  Each frame is also handed to HandTracker to find the hand.
 //
 
 import SwiftUI
@@ -19,6 +22,7 @@ struct CameraView: UIViewRepresentable {
     func makeUIView(context: Context) -> ARView {
         let arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
         arView.session.delegate = context.coordinator
+        context.coordinator.arView = arView
 
         let config = ARWorldTrackingConfiguration()
         arView.session.run(config)
@@ -35,20 +39,35 @@ struct CameraView: UIViewRepresentable {
     // so it's safe to update the model inside MainActor.assumeIsolated.
     final class Coordinator: NSObject, ARSessionDelegate {
         let model: CaptureModel
+        weak var arView: ARView?
+        private let handTracker = HandTracker()
         private var frameCount = 0
         private var windowStart: TimeInterval = 0
 
         init(model: CaptureModel) {
             self.model = model
+            super.init()
+            handTracker.onResult = { [weak self] pose in
+                self?.model.hand = pose
+            }
         }
 
         // Called every camera frame (~60 times a second).
-        // Only read what we need (the timestamp). Holding on to ARFrame objects
-        // makes ARKit stop delivering new frames.
+        // Don't store the ARFrame anywhere: holding on to frames makes ARKit
+        // stop delivering new ones. We only pass the image on, and the tracker
+        // processes one at a time.
         nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) {
             let t = frame.timestamp
+            nonisolated(unsafe) let currentFrame = frame
             MainActor.assumeIsolated {
                 self.countFrame(at: t)
+                guard let view = self.arView, view.bounds.size != .zero else { return }
+                let size = view.bounds.size
+                let transform = currentFrame.displayTransform(for: .portrait, viewportSize: size)
+                self.handTracker.process(pixelBuffer: currentFrame.capturedImage,
+                                         timestamp: t,
+                                         displayTransform: transform,
+                                         viewSize: size)
             }
         }
 

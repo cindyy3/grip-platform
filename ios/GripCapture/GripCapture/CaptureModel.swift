@@ -16,4 +16,6 @@ final class CaptureModel {
     var isTrackingGood: Bool = false
     /// How many camera frames per second ARKit is delivering.
     var framesPerSecond: Int = 0
+    /// Latest detected hand, in screen coordinates (nil = no hand in view).
+    var hand: HandPose?
 }

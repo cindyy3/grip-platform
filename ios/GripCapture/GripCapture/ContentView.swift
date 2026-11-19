@@ -15,13 +15,18 @@ struct ContentView: View {
             CameraView(model: model)
                 .ignoresSafeArea()
 
-            // Status bar: ARKit tracking state + frame rate
+            HandOverlay(hand: model.hand)
+                .ignoresSafeArea()
+
+            // Status bar: ARKit tracking state, hand points, frame rate
             HStack(spacing: 8) {
                 Circle()
                     .fill(model.isTrackingGood ? Color.green : Color.orange)
                     .frame(width: 10, height: 10)
                 Text(model.trackingStatus)
                 Spacer()
+                Text(handStatus)
+                    .monospacedDigit()
                 Text("\(model.framesPerSecond) fps")
                     .monospacedDigit()
             }
@@ -31,6 +36,11 @@ struct ContentView: View {
             .background(.ultraThinMaterial, in: Capsule())
             .padding()
         }
+    }
+
+    private var handStatus: String {
+        guard let hand = model.hand else { return "No hand" }
+        return "\(hand.goodPointCount)/21 pts"
     }
 }
 
