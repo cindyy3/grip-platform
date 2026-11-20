@@ -70,67 +70,161 @@ struct ContentView: View {
 
             switch model.phase {
             case .live:
-                liveGuidance
-                Button("Capture") { model.startRecording() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(!model.isReadyToCapture)
-                if model.hand != nil && !model.isReadyToCapture {
-                    Button("Capture anyway (hidden fingers will be estimated)") {
-                        model.startRecording()
-                    }
-                    .font(.footnote)
+                Picker("Mode", selection: $model.mode) {
+                    ForEach(CaptureMode.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .pickerStyle(.segmented)
+                if model.mode == .sweep {
+                    sweepStartControls
+                } else {
+                    quickCaptureControls
+                }
+
+            case .sweeping:
+                sweepingControls
+
+            case .sweepDone:
+                sweepDoneControls
 
             case .recording:
                 ProgressView("Hold still…")
 
             case .markingPen:
-                Text(model.penInstruction)
-                    .font(.callout.weight(.medium))
-                    .multilineTextAlignment(.center)
-                if model.penEnd != nil {
-                    HStack {
-                        Text("Pen length")
-                        TextField("mm", text: $model.penLengthText)
-                            .keyboardType(.decimalPad)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 80)
-                        Text("mm")
-                    }
-                    Button("Measure") { model.measure() }
-                        .buttonStyle(.borderedProminent)
-                }
-                Button("Retake") { model.retake() }
+                markingPenControls
 
             case .results:
-                ForEach(model.measurements) { m in
-                    resultRow(m)
-                }
-                Text("\(model.measuredCount) of \(model.measurements.count) fingers measured. Heights are from the pen's writing tip; tilt is as the camera sees it. Estimated = default value.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                if model.exportURL != nil {
-                    sendToMacControls
-                }
-                HStack {
-                    Button("Retake") { model.retake() }
-                        .buttonStyle(.bordered)
-                    if let url = model.exportURL {
-                        ShareLink(item: url,
-                                  preview: SharePreview("Grip capture",
-                                                        image: Image(systemName: "hand.raised"))) {
-                            Label("Export", systemImage: "square.and.arrow.up")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
+                resultsControls
             }
         }
         .padding()
         .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    // MARK: Quick (2D) capture
+
+    @ViewBuilder
+    private var quickCaptureControls: some View {
+        liveGuidance
+        Button("Capture") { model.startRecording() }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!model.isReadyToCapture)
+        if model.hand != nil && !model.isReadyToCapture {
+            Button("Capture anyway (hidden fingers will be estimated)") {
+                model.startRecording()
+            }
+            .font(.footnote)
+        }
+    }
+
+    // MARK: Pen marking + results (quick mode)
+
+    @ViewBuilder
+    private var markingPenControls: some View {
+        Text(model.penInstruction)
+            .font(.callout.weight(.medium))
+            .multilineTextAlignment(.center)
+        if model.penEnd != nil {
+            HStack {
+                Text("Pen length")
+                TextField("mm", text: $model.penLengthText)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+                Text("mm")
+            }
+            Button("Measure") { model.measure() }
+                .buttonStyle(.borderedProminent)
+        }
+        Button("Retake") { model.retake() }
+    }
+
+    @ViewBuilder
+    private var resultsControls: some View {
+        ForEach(model.measurements) { m in
+            resultRow(m)
+        }
+        Text("\(model.measuredCount) of \(model.measurements.count) fingers measured. Heights are from the pen's writing tip; tilt is as the camera sees it. Estimated = default value.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        if model.exportURL != nil {
+            sendToMacControls
+        }
+        HStack {
+            Button("Retake") { model.retake() }
+                .buttonStyle(.bordered)
+            if let url = model.exportURL {
+                ShareLink(item: url,
+                          preview: SharePreview("Grip capture",
+                                                image: Image(systemName: "hand.raised"))) {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    // MARK: 3D sweep (step 1: recording)
+
+    @ViewBuilder
+    private var sweepStartControls: some View {
+        Text("Hold the hand still. Press Start, then slowly move the phone in an arc around the hand (about \(Int(CaptureModel.sweepTargetDegrees))°), keeping the hand in view.")
+            .font(.footnote)
+            .multilineTextAlignment(.center)
+        Button("Start sweep") { model.startSweep() }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(model.hand == nil)
+    }
+
+    @ViewBuilder
+    private var sweepingControls: some View {
+        ProgressView(value: model.sweepProgress)
+            .tint(model.sweepIsEnough ? .green : .blue)
+        Text("Swept \(Int(model.sweepCoverage.degrees.rounded()))° of \(Int(CaptureModel.sweepTargetDegrees))° · \(model.sweepFrames.count) frames")
+            .font(.footnote)
+            .monospacedDigit()
+        if !model.isTrackingGood {
+            Text("Tracking is limited: move slower, keep more of the room in view")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+        if model.hand == nil {
+            Text("Hand not in view")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+        HStack {
+            Button("Cancel") { model.retake() }
+                .buttonStyle(.bordered)
+            Button("Done") { model.finishSweep() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.sweepIsEnough)
+        }
+    }
+
+    @ViewBuilder
+    private var sweepDoneControls: some View {
+        Text("Recorded \(model.sweepFrames.count) frames covering \(Int(model.sweepCoverage.degrees.rounded()))°, about \(model.sweepAveragePoints, specifier: "%.0f") confident hand points per frame.")
+            .font(.footnote)
+            .multilineTextAlignment(.center)
+        Text("3D measurement comes in the next step. For now, export the raw sweep so the triangulation can be built and tested on real data.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        HStack {
+            Button("Again") { model.retake() }
+                .buttonStyle(.bordered)
+            if let url = model.sweepExportURL {
+                ShareLink(item: url,
+                          preview: SharePreview("Grip sweep", image: Image(systemName: "rotate.3d"))) {
+                    Label("Export sweep", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
     }
 
     @ViewBuilder

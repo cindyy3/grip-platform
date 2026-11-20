@@ -66,11 +66,16 @@ nonisolated enum Joint: String, CaseIterable, Sendable {
 nonisolated struct HandPoint: Sendable {
     var location: CGPoint      // in points, same coordinate space as the camera view
     var confidence: Float      // 0...1 from Vision
+    /// Same point in the raw camera image, in pixels (landscape, origin top-left).
+    /// Used for 3D triangulation, which works in camera-image coordinates.
+    var imagePoint: CGPoint = .zero
 }
 
 /// All detected points for one hand in one frame.
 nonisolated struct HandPose: Sendable {
     var joints: [Joint: HandPoint]
+    /// Where the camera was for this frame (needed for the 3D sweep).
+    var camera: CameraSnapshot? = nil
 
     /// Below this, a point is too unreliable to draw.
     static let minConfidence: Float = 0.3

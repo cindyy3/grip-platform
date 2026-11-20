@@ -15,6 +15,14 @@ enum CapturePhase: Equatable {
     case recording     // collecting frames while the hand holds still
     case markingPen    // video frozen; therapist taps the two pen ends
     case results       // measurements shown
+    case sweeping      // 3D sweep: phone arcs around the still hand
+    case sweepDone     // 3D sweep recorded
+}
+
+enum CaptureMode: String, CaseIterable, Identifiable {
+    case quick = "Quick (2D)"
+    case sweep = "3D sweep"
+    var id: String { rawValue }
 }
 
 @Observable
@@ -30,6 +38,7 @@ final class CaptureModel {
     var hand: HandPose?
 
     // MARK: Capture flow
+    var mode: CaptureMode = .quick
     var phase: CapturePhase = .live
     /// How long to collect frames for one capture.
     static let recordingSeconds: Double = 2
@@ -109,6 +118,56 @@ final class CaptureModel {
             recordedFrames += 1
             if let pose { samples.append(pose) }
         }
+        if phase == .sweeping, let pose, let camera = pose.camera {
+            sweepFrames.append(pose)
+            sweepCoverage.add(camera)
+        }
+    }
+
+    // MARK: 3D sweep (step 1: recording)
+
+    /// How far around the hand the phone should move, degrees.
+    static let sweepTargetDegrees: Double = 30
+    /// Stop automatically after this long.
+    static let sweepMaxSeconds: Double = 8
+    private(set) var sweepFrames: [HandPose] = []
+    private(set) var sweepCoverage = SweepCoverage()
+    var sweepExportURL: URL?
+
+    var sweepProgress: Double { min(1, sweepCoverage.degrees / Self.sweepTargetDegrees) }
+    var sweepIsEnough: Bool { sweepCoverage.degrees >= Self.sweepTargetDegrees }
+
+    func startSweep() {
+        sweepFrames = []
+        sweepCoverage = SweepCoverage()
+        sweepExportURL = nil
+        errorMessage = nil
+        phase = .sweeping
+        Task {
+            try? await Task.sleep(for: .seconds(Self.sweepMaxSeconds))
+            if phase == .sweeping { finishSweep() }
+        }
+    }
+
+    func finishSweep() {
+        guard phase == .sweeping else { return }
+        guard sweepFrames.count >= 10 else {
+            errorMessage = "Only \(sweepFrames.count) frames had a hand in them. Try again, moving slower."
+            phase = .live
+            return
+        }
+        do {
+            sweepExportURL = try SweepFile(frames: sweepFrames, coverageDeg: sweepCoverage.degrees).write()
+        } catch {
+            errorMessage = "Couldn't save the sweep: \(error.localizedDescription)"
+        }
+        phase = .sweepDone
+    }
+
+    /// Average number of confident points per recorded frame (a rough quality signal).
+    var sweepAveragePoints: Double {
+        guard !sweepFrames.isEmpty else { return 0 }
+        return Double(sweepFrames.map(\.goodPointCount).reduce(0, +)) / Double(sweepFrames.count)
     }
 
     func startRecording() {
@@ -191,6 +250,9 @@ final class CaptureModel {
         measurements = []
         exportURL = nil
         uploadState = .idle
+        sweepFrames = []
+        sweepCoverage = SweepCoverage()
+        sweepExportURL = nil
         errorMessage = nil
         phase = .live
     }

@@ -102,9 +102,10 @@ extension HandPose {
         var shifted: [Joint: HandPoint] = [:]
         for (joint, p) in frame.joints {
             shifted[joint] = HandPoint(location: CGPoint(x: p.location.x - dx, y: p.location.y - dy),
-                                       confidence: p.confidence)
+                                       confidence: p.confidence,
+                                       imagePoint: p.imagePoint)
         }
-        return HandPose(joints: shifted)
+        return HandPose(joints: shifted, camera: frame.camera)
     }
 }
 

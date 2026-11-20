@@ -25,7 +25,8 @@ final class HandTracker {
     func process(pixelBuffer: CVPixelBuffer,
                  timestamp: TimeInterval,
                  displayTransform: CGAffineTransform,
-                 viewSize: CGSize) {
+                 viewSize: CGSize,
+                 camera: CameraSnapshot) {
         guard !isBusy, timestamp - lastRun >= interval else { return }
         isBusy = true
         lastRun = timestamp
@@ -34,7 +35,8 @@ final class HandTracker {
         queue.async { [weak self] in
             let pose = HandTracker.detect(in: buffer,
                                           displayTransform: displayTransform,
-                                          viewSize: viewSize)
+                                          viewSize: viewSize,
+                                          camera: camera)
             Task { @MainActor in
                 guard let self else { return }
                 self.isBusy = false
@@ -46,7 +48,8 @@ final class HandTracker {
     /// Runs on the background queue.
     nonisolated static func detect(in buffer: CVPixelBuffer,
                                    displayTransform: CGAffineTransform,
-                                   viewSize: CGSize) -> HandPose? {
+                                   viewSize: CGSize,
+                                   camera: CameraSnapshot) -> HandPose? {
         let request = VNDetectHumanHandPoseRequest()
         request.maximumHandCount = 1
 
@@ -79,9 +82,11 @@ final class HandTracker {
             joints[joint] = HandPoint(
                 location: CGPoint(x: onScreen.x * viewSize.width,
                                   y: onScreen.y * viewSize.height),
-                confidence: p.confidence
+                confidence: p.confidence,
+                imagePoint: CGPoint(x: raw.x * camera.imageSize.width,
+                                    y: raw.y * camera.imageSize.height)
             )
         }
-        return joints.isEmpty ? nil : HandPose(joints: joints)
+        return joints.isEmpty ? nil : HandPose(joints: joints, camera: camera)
     }
 }

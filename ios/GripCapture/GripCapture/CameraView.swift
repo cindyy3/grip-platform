@@ -80,10 +80,15 @@ struct CameraView: UIViewRepresentable {
                 guard let view = self.arView, view.bounds.size != .zero else { return }
                 let size = view.bounds.size
                 let transform = currentFrame.displayTransform(for: .portrait, viewportSize: size)
+                let camera = CameraSnapshot(timestamp: t,
+                                            transform: currentFrame.camera.transform,
+                                            intrinsics: currentFrame.camera.intrinsics,
+                                            imageSize: currentFrame.camera.imageResolution)
                 self.handTracker.process(pixelBuffer: currentFrame.capturedImage,
                                          timestamp: t,
                                          displayTransform: transform,
-                                         viewSize: size)
+                                         viewSize: size,
+                                         camera: camera)
             }
         }
 
