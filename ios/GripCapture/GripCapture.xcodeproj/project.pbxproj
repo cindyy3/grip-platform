@@ -10,9 +10,22 @@
 		690E79E630AEC61400F7DA3F /* GripCapture.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GripCapture.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		69CC00FB30B0A21300B8FC14 /* Exceptions for "GripCapture" folder in "GripCapture" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 690E79E530AEC61400F7DA3F /* GripCapture */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		690E79E830AEC61400F7DA3F /* GripCapture */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				69CC00FB30B0A21300B8FC14 /* Exceptions for "GripCapture" folder in "GripCapture" target */,
+			);
 			path = GripCapture;
 			sourceTree = "<group>";
 		};
@@ -256,7 +269,9 @@
 				DEVELOPMENT_TEAM = R9B56MUTAC;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GripCapture/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "GripCapture uses the camera to track hand position for fitting custom grips.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Sends hand captures to the grip server on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -289,7 +304,9 @@
 				DEVELOPMENT_TEAM = R9B56MUTAC;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GripCapture/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "GripCapture uses the camera to track hand position for fitting custom grips.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Sends hand captures to the grip server on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

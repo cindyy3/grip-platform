@@ -46,6 +46,41 @@ final class CaptureModel {
     var exportURL: URL?
     var errorMessage: String?
 
+    // MARK: Sending to the Mac backend
+    enum UploadState: Equatable {
+        case idle
+        case sending
+        case done(String)     // summary to show
+        case failed(String)   // error to show
+    }
+    var uploadState: UploadState = .idle
+    /// The Mac's address on the Wi-Fi (printed by `python -m backend.main`). Remembered between launches.
+    var serverAddress: String = UserDefaults.standard.string(forKey: "serverAddress") ?? "" {
+        didSet { UserDefaults.standard.set(serverAddress, forKey: "serverAddress") }
+    }
+
+    func sendToMac() {
+        guard let exportURL else { return }
+        uploadState = .sending
+        let address = serverAddress
+        Task {
+            do {
+                let result = try await Uploader.upload(fileURL: exportURL, to: address)
+                var summary = "Grip ready: \(Int(result.gripLengthMM.rounded())) mm long, "
+                    + "\(result.measured.count) of 3 fingers measured."
+                if !result.estimated.isEmpty {
+                    summary += " Estimated: \(result.estimated.joined(separator: ", "))."
+                }
+                if !result.problems.isEmpty {
+                    summary += " Design problems: \(result.problems.joined(separator: "; "))"
+                }
+                uploadState = .done(summary)
+            } catch {
+                uploadState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
     /// The camera is paused (frozen on the last frame) while marking and viewing results.
     var isFrozen: Bool { phase == .markingPen || phase == .results }
 
@@ -133,6 +168,7 @@ final class CaptureModel {
 
         // Save the export file now, so the Export button can share it right away.
         exportURL = nil
+        uploadState = .idle
         if let file = CaptureExport.make(steady: captured, penTip: tip, penEnd: end,
                                          penLengthMM: length, measurements: measurements) {
             do {
@@ -154,6 +190,7 @@ final class CaptureModel {
         penEnd = nil
         measurements = []
         exportURL = nil
+        uploadState = .idle
         errorMessage = nil
         phase = .live
     }

@@ -5,3 +5,4 @@ __pycache__/
 xcuserdata/
 DerivedData/
 *_grip.json
+backend/data/

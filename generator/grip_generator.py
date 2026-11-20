@@ -39,6 +39,10 @@ class GripParams:
     margin_below: float = 8.0      # plain grip below the lowest finger, mm
     margin_above: float = 20.0     # plain grip above the highest finger, mm
     max_plain_top: float = 30.0    # warn if a hand-set length leaves more than this above the fingers
+    min_bottom: float | None = None  # lowest allowed grip bottom, in groove-height units (e.g. 0 = the
+                                     # pen tip when heights are mm from the tip). If set, grooves near
+                                     # it may run off the bottom edge as open notches instead of failing.
+    min_groove_on_grip: float = 3.0  # with min_bottom: a groove's center must be at least this far up
     end_fillet: float = 3.0        # rounds the ends so nothing digs into skin
     min_wall: float = 2.0          # thinnest allowed wall (printability)
     grooves: list[Groove] = field(default_factory=lambda: [
@@ -57,14 +61,20 @@ def fit_length(p: GripParams) -> GripParams:
     Groove heights are where the fingers sit. The grip starts margin_below under
     the lowest finger and ends margin_above over the highest one. Grooves are
     shifted so the bottom of the grip is Z=0.
+
+    If min_bottom is set, the grip never starts below it (e.g. past the pen's
+    writing tip). A finger close to it then gets a groove that runs off the
+    bottom edge, which is fine: it's an open notch.
     """
     if p.length is not None or not p.grooves:
         return p
     lowest = min(g.height - g.half_len for g in p.grooves)
     highest = max(g.height + g.half_len for g in p.grooves)
-    shift = p.margin_below - lowest
-    grooves = [replace(g, height=g.height + shift) for g in p.grooves]
-    length = (highest - lowest) + p.margin_below + p.margin_above
+    bottom = lowest - p.margin_below
+    if p.min_bottom is not None:
+        bottom = max(bottom, p.min_bottom)
+    grooves = [replace(g, height=g.height - bottom) for g in p.grooves]
+    length = highest + p.margin_above - bottom
     return replace(p, length=length, grooves=grooves)
 
 
@@ -79,8 +89,13 @@ def check(p: GripParams) -> list[str]:
             problems.append(f"groove {i}: wall only {wall:.1f} mm (min {p.min_wall})")
         if g.length < g.width:
             problems.append(f"groove {i}: length should be >= width (finger pads are longer than wide)")
-        if not (g.half_len <= g.height <= p.length - g.half_len):
-            problems.append(f"groove {i}: runs off the end of the grip")
+        if g.height > p.length - g.half_len:
+            problems.append(f"groove {i}: runs off the top of the grip")
+        if p.min_bottom is None and g.height < g.half_len:
+            problems.append(f"groove {i}: runs off the bottom of the grip")
+        if p.min_bottom is not None and g.height < p.min_groove_on_grip:
+            problems.append(f"groove {i}: finger sits too close to the bottom of the grip "
+                            f"(center {g.height:.1f} mm up, needs {p.min_groove_on_grip:.0f})")
     if p.grooves:
         plain_top = p.length - max(g.height + g.half_len for g in p.grooves)
         if plain_top > p.max_plain_top:

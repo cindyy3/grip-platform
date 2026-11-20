@@ -62,7 +62,7 @@ def test_rejects_thin_wall():
 
 def test_rejects_groove_off_the_end():
     p = GripParams(length=20, grooves=[Groove(height=3, angle=0)])
-    assert any("runs off the end" in msg for msg in check(p))
+    assert any("runs off the bottom" in msg for msg in check(p))
 
 
 def test_rejects_too_much_plain_grip_on_top():
@@ -141,3 +141,24 @@ def test_bad_json_gives_clear_error(tmp_path):
     f.write_text("{bad json")
     with pytest.raises(ValueError, match="not valid JSON"):
         load_params(f)
+
+
+# ---------- Grip floor (min_bottom) ----------
+
+def test_min_bottom_stops_grip_below_floor():
+    p = fit_length(GripParams(min_bottom=0.0, grooves=[Groove(height=6, angle=0)]))
+    # groove reaches 6 - 10 = -4, plus margin 8 would put the bottom at -12; the floor holds it at 0
+    assert p.grooves[0].height == pytest.approx(6)
+    assert check(p) == []
+
+
+def test_without_floor_groove_off_bottom_is_rejected():
+    p = GripParams(length=40, grooves=[Groove(height=6, angle=0)])
+    assert any("runs off the bottom" in msg for msg in check(p))
+
+
+def test_open_bottom_groove_builds_clean_mesh(tmp_path):
+    p = GripParams(min_bottom=0.0, grooves=[Groove(height=6, angle=0), Groove(height=8, angle=120)])
+    mesh = build_mesh(p, tmp_path)
+    assert mesh.is_watertight
+    assert len(mesh.split(only_watertight=False)) == 1

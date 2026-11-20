@@ -1,3 +1,6 @@
 cadquery
 trimesh
 pytest
+fastapi
+uvicorn
+httpx

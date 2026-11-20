@@ -21,8 +21,8 @@ Safety checks:
   - A "measured" finger whose pad is far from the pen line isn't really on the
     pen (common for a thumb wrapped in front of the pen), so it's treated as
     estimated. Same rule as the app, so older capture files get it too.
-  - The grip never extends past the pen's writing tip: the bottom margin
-    shrinks to fit, and the conversion fails if even that isn't enough.
+  - The grip never extends past the pen's writing tip. A finger close to the
+    tip gets a groove that opens out at the grip's bottom edge.
   - Measured fingers spread far apart along the pen get a warning.
 """
 
@@ -30,7 +30,6 @@ from dataclasses import replace
 from pathlib import Path
 import argparse
 import json
-import math
 import sys
 
 from grip_generator import GripParams, Groove, fit_length, check, generate, params_to_dict
@@ -47,7 +46,6 @@ FINGER_JOINTS = {"Thumb": ("thumbIP", "thumbTip"),
 PAD_FRACTION = 0.65        # same as the app: pad is 65% of the way from knuckle to tip
 MAX_OFF_AXIS_MM = 15.0     # same as the app: pad farther than this from the pen line isn't on the pen
 MAX_FINGER_SPREAD_MM = 20.0  # measured fingers farther apart than this along the pen look suspicious
-MIN_BOTTOM_MARGIN_MM = 3.0   # the grip's rounded end (end_fillet) needs at least this below the lowest groove
 
 
 def load_capture(path: str | Path) -> dict:
@@ -56,13 +54,21 @@ def load_capture(path: str | Path) -> dict:
             data = json.load(f)
         except json.JSONDecodeError as e:
             raise ValueError(f"{path}: not valid JSON ({e})") from None
+    return validate_capture(data, source=str(path))
+
+
+def validate_capture(data: dict, source: str = "capture") -> dict:
+    """Check that data looks like a GripCapture export. Used for files and for
+    captures uploaded to the backend."""
+    if not isinstance(data, dict):
+        raise ValueError(f"{source}: expected a JSON object")
     if data.get("schema") != SCHEMA:
-        raise ValueError(f"{path}: expected schema '{SCHEMA}', got {data.get('schema')!r}. "
+        raise ValueError(f"{source}: expected schema '{SCHEMA}', got {data.get('schema')!r}. "
                          "Is this a GripCapture export?")
     names = [f.get("finger") for f in data.get("fingers", [])]
     missing = [n for n in FINGER_ORDER if n not in names]
     if missing:
-        raise ValueError(f"{path}: capture has no entry for {missing}")
+        raise ValueError(f"{source}: capture has no entry for {missing}")
     return data
 
 
@@ -127,33 +133,16 @@ def capture_to_params(capture: dict, pen_diameter: float | None = None) -> tuple
             notes.append(f"WARNING: measured fingers are {spread:.0f} mm apart along the pen "
                          f"(usually under {MAX_FINGER_SPREAD_MM:.0f}). Check the capture.")
 
-    params, fit_note = keep_off_pen_tip(params)
-    if fit_note:
-        notes.append(fit_note)
+    # Heights are mm from the pen's writing tip, so the grip must not start below 0.
+    # A finger close to the tip gets a groove that opens out at the grip's bottom edge.
+    params = replace(params, min_bottom=0.0)
+    fitted = fit_length(params)
+    if grip_start_from_tip(params) <= 1e-9:
+        for name, g in zip(FINGER_ORDER, fitted.grooves):
+            if g.height < g.half_len:
+                notes.append(f"{name}: finger is close to the pen tip, so its groove is open at "
+                             f"the grip's bottom edge")
     return params, notes
-
-
-def keep_off_pen_tip(params: GripParams, clearance_mm: float = 0.0) -> tuple[GripParams, str | None]:
-    """Make sure the grip doesn't extend past the pen's writing tip.
-
-    Groove heights are mm from the pen tip, so the grip's bottom sits at
-    (lowest groove reach - margin_below). If that's below the tip, shrink
-    margin_below. If even the minimum margin doesn't fit, the fingers sit too
-    close to the tip for a grip, so raise an error.
-    """
-    if not params.grooves:
-        return params, None
-    lowest = min(g.height - g.half_len for g in params.grooves)
-    if lowest - params.margin_below >= clearance_mm:
-        return params, None
-    new_margin = lowest - clearance_mm
-    if new_margin < MIN_BOTTOM_MARGIN_MM:
-        raise ValueError(f"the fingers sit too close to the pen tip for a grip: the lowest groove "
-                         f"reaches {lowest:.1f} mm from the tip, and the grip needs at least "
-                         f"{MIN_BOTTOM_MARGIN_MM:.0f} mm below it")
-    new_margin = math.floor(new_margin * 10) / 10   # round DOWN so the grip stays off the tip
-    return (replace(params, margin_below=new_margin),
-            f"Shortened the grip's bottom margin to {new_margin:.1f} mm so it doesn't cover the pen tip")
 
 
 def grip_start_from_tip(params: GripParams) -> float:

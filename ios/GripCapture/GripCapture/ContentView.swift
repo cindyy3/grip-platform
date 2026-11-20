@@ -111,6 +111,9 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                if model.exportURL != nil {
+                    sendToMacControls
+                }
                 HStack {
                     Button("Retake") { model.retake() }
                         .buttonStyle(.bordered)
@@ -120,7 +123,7 @@ struct ContentView: View {
                                                         image: Image(systemName: "hand.raised"))) {
                             Label("Export", systemImage: "square.and.arrow.up")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bordered)
                     }
                 }
             }
@@ -146,6 +149,43 @@ struct ContentView: View {
                 .font(.footnote)
                 .foregroundStyle(.orange)
                 .multilineTextAlignment(.center)
+        }
+    }
+
+    // Mac address field + Send button + result of the upload
+    private var sendToMacControls: some View {
+        VStack(spacing: 8) {
+            HStack {
+                TextField("Mac address, e.g. 192.168.1.23:8000", text: $model.serverAddress)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+                Button {
+                    model.sendToMac()
+                } label: {
+                    Label("Send", systemImage: "paperplane")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.serverAddress.isEmpty || model.uploadState == .sending)
+            }
+            switch model.uploadState {
+            case .idle:
+                EmptyView()
+            case .sending:
+                ProgressView("Building grip on Mac…")
+                    .font(.footnote)
+            case .done(let summary):
+                Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.green)
+                    .multilineTextAlignment(.center)
+            case .failed(let message):
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
         }
     }
 

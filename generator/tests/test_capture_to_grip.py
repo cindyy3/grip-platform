@@ -8,7 +8,7 @@ import pytest
 import trimesh
 
 from capture_to_grip import capture_to_params, grip_start_from_tip, load_capture, main
-from grip_generator import GripParams, check, fit_length, load_params
+from grip_generator import GripParams, check, fit_length, generate, load_params
 
 SAMPLE = Path(__file__).parent.parent / "examples" / "captures" / "sample_capture.json"
 
@@ -45,9 +45,8 @@ def test_all_estimated_gives_default_grip(capture):
     for f in cap["fingers"]:
         f["source"] = "estimated"
     params, notes = capture_to_params(cap)
-    # Same as the defaults, except the bottom margin: read as mm from the pen tip,
-    # the default grooves sit low enough that the margin has to shrink.
-    assert replace(params, margin_below=GripParams().margin_below) == GripParams()
+    # Same as the defaults, except the floor that keeps the grip off the pen tip
+    assert replace(params, min_bottom=None) == GripParams()
     assert any("No fingers were measured" in n for n in notes)
 
 
@@ -139,13 +138,28 @@ def test_warns_when_measured_fingers_far_apart():
 def test_grip_never_covers_pen_tip():
     params, notes = capture_to_params(_capture_with_joints())
     assert grip_start_from_tip(params) >= -1e-9
-    assert any("bottom margin" in n for n in notes)
 
 
-def test_fingers_too_close_to_tip_is_an_error():
+def test_fingers_near_tip_get_open_grooves(tmp_path):
+    # Pads 8 mm from the tip: grooves (about 10 mm tall each way) would reach past
+    # the tip, so they open out at the grip's bottom edge instead of failing.
     cap = _capture_with_joints()
     for f in cap["fingers"]:
-        f["heightMM"] = 5.0
+        f["heightMM"] = 8.0
     cap["joints"] = []   # skip the off-axis check
-    with pytest.raises(ValueError, match="too close to the pen tip"):
-        capture_to_params(cap)
+    params, notes = capture_to_params(cap)
+    assert grip_start_from_tip(params) == pytest.approx(0)
+    assert any("open at the grip's bottom edge" in n for n in notes)
+    assert check(fit_length(params)) == []
+    out = tmp_path / "g.stl"
+    generate(params, str(out))
+    assert trimesh.load(out).is_watertight
+
+
+def test_finger_right_at_tip_is_a_problem():
+    cap = _capture_with_joints()
+    for f in cap["fingers"]:
+        f["heightMM"] = 2.0
+    cap["joints"] = []
+    params, _ = capture_to_params(cap)
+    assert any("too close to the bottom" in p for p in check(fit_length(params)))
