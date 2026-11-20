@@ -45,7 +45,8 @@ FINGER_JOINTS = {"Thumb": ("thumbIP", "thumbTip"),
                  "Middle": ("middleDIP", "middleTip")}
 PAD_FRACTION = 0.65        # same as the app: pad is 65% of the way from knuckle to tip
 MAX_OFF_AXIS_MM = 15.0     # same as the app: pad farther than this from the pen line isn't on the pen
-MAX_FINGER_SPREAD_MM = 20.0  # measured fingers farther apart than this along the pen look suspicious
+MAX_FINGER_SPREAD_MM = 30.0  # measured fingers farther apart than this along the pen look suspicious
+                             # (real grips vary: a thumb held ~25 mm above the other fingers is normal for some people)
 
 
 def load_capture(path: str | Path) -> dict:

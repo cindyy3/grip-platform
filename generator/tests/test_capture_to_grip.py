@@ -135,6 +135,14 @@ def test_warns_when_measured_fingers_far_apart():
     assert any("WARNING" in n and "apart" in n for n in notes)
 
 
+def test_thumb_held_high_does_not_warn():
+    # a real grip: thumb about 25 mm above the middle finger
+    cap = _capture_with_joints(thumb_across=(-3.0, -6.0))
+    cap["fingers"][0]["heightMM"] = 39.0      # middle is at 14.3
+    _, notes = capture_to_params(cap)
+    assert not any("WARNING" in n and "apart" in n for n in notes)
+
+
 def test_grip_never_covers_pen_tip():
     params, notes = capture_to_params(_capture_with_joints())
     assert grip_start_from_tip(params) >= -1e-9

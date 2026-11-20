@@ -5,9 +5,11 @@ the way the grip generator needs it, and combine 3D with 2D.
 The app adds the pen to the sweep file: the therapist taps the pen's tip and
 end on (at least) two frames from different angles:
     "pen": {"lengthMM": 140,            # optional, what the therapist entered
-            "taps": [{"frame": 3,  "tip": [u, v], "end": [u, v]},
-                     {"frame": 80, "tip": [u, v], "end": [u, v]}]}
-(frame = index into "frames"; u, v = raw image pixels, like the joints)
+            "taps": [{"t": 12.3, "cameraTransform": [...], "intrinsics": [...],
+                      "tip": [u, v], "end": [u, v]}, ...]}
+Each tap carries the camera of the frame it was made on (the app snapshots
+its own frames for tapping). A tap may instead say {"frame": i} to reuse
+frames[i]'s camera. u, v = raw image pixels, like the joints.
 
 For each gripping finger (thumb, index, middle) we use, in order:
   3D        if the sweep triangulated it reliably (see sweep3d.finger_reliability)
@@ -38,7 +40,9 @@ from sweep3d import (
 PAD_FRACTION = 0.65              # pad is 65% of the way from the last knuckle to the tip (same as the app)
 MAX_PEN_RAY_GAP_MM = 6.0         # pen-end rays from the two taps should meet within this
 MIN_PEN_SPREAD_DEG = 5.0         # the pen taps must come from noticeably different viewpoints
-PAD_RADIUS_RANGE_MM = (2.0, 25.0)  # a pad touching the pen sits this far from its center line
+PAD_RADIUS_RANGE_MM = (4.0, 18.0)  # a pad touching an ~8-11 mm pen sits about this far from its
+                                   # center line (pen radius + some of the finger's thickness)
+MAX_SCALE_CORRECTION = 0.10        # warn if the entered pen length differs from the 3D one by more
 SEGMENT_RANGE_2D_MM = (8.0, 35.0)  # same as the app's 2D check
 MAX_OFF_AXIS_2D_MM = 15.0          # same as the app's 2D check
 DEFAULT_ANGLES = {name: g.angle for name, g in zip(GRIP_FINGERS, GripParams().grooves)}
@@ -81,11 +85,11 @@ def triangulate_pen(sweep: dict) -> Pen3D:
     if len(taps) < 2:
         raise ValueError("the sweep needs pen taps on at least two frames")
     frames = sweep["frames"]
-    views = [frame_view(frames[t["frame"]]) for t in taps]
+    views = [frame_view(t if "cameraTransform" in t else frames[t["frame"]]) for t in taps]
     origins = np.array([v.position for v in views])
     same_view = ValueError("the pen taps are from almost the same viewpoint; tap on frames from "
                            "the start and the end of the sweep")
-    if len({t["frame"] for t in taps}) < 2:
+    if len({t.get("frame", t.get("t")) for t in taps}) < 2:
         raise same_view
     ends, gaps = {}, []
     for key in ("tip", "end"):
@@ -130,8 +134,11 @@ def finger_geometry_3d(base: np.ndarray, tip: np.ndarray, pen: Pen3D) -> tuple[f
     return height * 1000, angle, tilt, radius * 1000
 
 
-def measure_3d(result: SweepResult, pen: Pen3D) -> dict[str, FingerResult]:
-    """3D measurements for the fingers the sweep triangulated reliably."""
+def measure_3d(result: SweepResult, pen: Pen3D, scale: float = 1.0) -> dict[str, FingerResult]:
+    """3D measurements for the fingers the sweep triangulated reliably.
+
+    scale multiplies all distances (from the entered pen length; see measure_sweep).
+    Angles and tilts don't depend on scale."""
     out: dict[str, FingerResult] = {}
     raw_angles: dict[str, float] = {}
     for finger, (reliable, reasons) in result.fingers.items():
@@ -139,6 +146,7 @@ def measure_3d(result: SweepResult, pen: Pen3D) -> dict[str, FingerResult]:
             continue
         _, mid, tip = GRIP_FINGERS[finger]["joints"]
         h, a, t, r = finger_geometry_3d(result.points[mid].position, result.points[tip].position, pen)
+        h, r = h * scale, r * scale
         lo, hi = PAD_RADIUS_RANGE_MM
         if not lo <= r <= hi:
             continue    # pad isn't on the pen; let 2D or the default handle it
@@ -162,7 +170,12 @@ def measure_3d(result: SweepResult, pen: Pen3D) -> dict[str, FingerResult]:
 def measure_2d(sweep: dict, pen_length_mm: float) -> dict[str, FingerResult]:
     """2D measurements on the last tapped frame, using the 3D pen length as the ruler."""
     tap = sweep["pen"]["taps"][-1]
-    frame = sweep["frames"][tap["frame"]]
+    frames = sweep["frames"]
+    if "frame" in tap:
+        frame = frames[tap["frame"]]
+    else:
+        # the tracked frame closest in time to the tapped snapshot
+        frame = min(frames, key=lambda f: abs(f["t"] - tap.get("t", frames[-1]["t"])))
     joints = {j["name"]: j for j in frame["joints"] if j["confidence"] >= MIN_CONFIDENCE}
     tip_px, end_px = np.array(tap["tip"], float), np.array(tap["end"], float)
     axis = end_px - tip_px
@@ -204,13 +217,24 @@ def measure_sweep(sweep: dict) -> SweepMeasurement:
     """Triangulate, locate the pen, and measure each gripping finger (3D > 2D > estimated)."""
     result = triangulate_sweep(sweep)
     pen = triangulate_pen(sweep)
-    notes = [f"Pen measured {pen.length_mm:.0f} mm in 3D"
-             + (f" (entered {sweep['pen']['lengthMM']:.0f} mm)" if sweep["pen"].get("lengthMM") else "")]
+
+    # ARKit's sense of distance can be off by a few percent without LiDAR. If the
+    # therapist entered the pen's real length, trust that and rescale everything.
+    entered = sweep["pen"].get("lengthMM")
+    scale = entered / pen.length_mm if entered else 1.0
+    if entered:
+        notes = [f"Pen measured {pen.length_mm:.0f} mm in 3D (entered {entered:.0f} mm), "
+                 f"so 3D distances were scaled by {scale:.2f}"]
+        if abs(scale - 1) > MAX_SCALE_CORRECTION:
+            notes.append(f"WARNING: the 3D pen length is {abs(scale - 1) * 100:.0f}% off from what was "
+                         "entered. Check the pen length, or re-tap the pen ends more carefully.")
+    else:
+        notes = [f"Pen measured {pen.length_mm:.0f} mm in 3D (no length entered, using that)"]
     if pen.gap_mm > MAX_PEN_RAY_GAP_MM:
         notes.append(f"WARNING: the pen taps don't quite agree ({pen.gap_mm:.0f} mm apart); "
                      "3D results may be off. Re-tap the pen carefully.")
-    three_d = measure_3d(result, pen)
-    two_d = measure_2d(sweep, pen.length_mm)
+    three_d = measure_3d(result, pen, scale)
+    two_d = measure_2d(sweep, entered or pen.length_mm)
     fingers = {}
     for finger in GRIP_FINGERS:
         if finger in three_d:
@@ -240,8 +264,9 @@ def sweep_to_capture(sweep: dict) -> tuple[dict, list[str]]:
         if f.tilt_signed:
             entry["tiltSigned"] = True
         fingers.append(entry)
+    pen_length = sweep["pen"].get("lengthMM") or m.pen.length_mm
     capture = {"schema": "grip-capture/v1", "createdAt": sweep.get("createdAt"),
-               "object": {"type": "pen", "lengthMM": round(m.pen.length_mm, 1)},
+               "object": {"type": "pen", "lengthMM": round(pen_length, 1)},
                "fingers": fingers, "joints": [],
                "_from_sweep": {"frames": len(sweep["frames"]),
                                "window": [m.sweep_result.first_frame, m.sweep_result.end_frame]}}

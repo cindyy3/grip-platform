@@ -15,13 +15,34 @@ struct ContentView: View {
             CameraView(model: model, isFrozen: model.isFrozen)
                 .ignoresSafeArea()
 
+            // 3D sweep: show the saved first/last frame full-screen for marking the pen.
+            // Its size is passed to the model to convert taps into camera-image pixels.
+            if model.phase == .sweepMarking, let snapshot = model.currentMarkSnapshot {
+                GeometryReader { geo in
+                    Image(uiImage: snapshot.image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .onAppear { model.sweepViewSize = geo.size }
+                        .onChange(of: geo.size) { _, size in model.sweepViewSize = size }
+                }
+                .ignoresSafeArea()
+            }
+
             // While frozen, show the steadied capture instead of the live points.
             // This view also handles placing the pen ends (same coordinates as the drawing).
-            HandOverlay(hand: model.isFrozen ? model.captured?.pose : model.hand,
-                        penTip: model.penTip,
-                        penEnd: model.penEnd,
-                        isPlacing: model.phase == .markingPen,
-                        onPlace: { point in model.tap(at: point) })
+            HandOverlay(hand: overlayHand,
+                        penTip: overlayPenTip,
+                        penEnd: overlayPenEnd,
+                        isPlacing: model.phase == .markingPen || model.phase == .sweepMarking,
+                        onPlace: { point in
+                            if model.phase == .sweepMarking {
+                                model.placeSweepPen(at: point)
+                            } else {
+                                model.tap(at: point)
+                            }
+                        })
                 .ignoresSafeArea()
 
             VStack {
@@ -50,6 +71,22 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    // What the overlay draws for the current step
+    private var overlayHand: HandPose? {
+        switch model.phase {
+        case .sweepMarking, .sweepDone: return nil
+        default: return model.isFrozen ? model.captured?.pose : model.hand
+        }
+    }
+
+    private var overlayPenTip: CGPoint? {
+        model.phase == .sweepMarking ? model.sweepPenTips[model.sweepMarkIndex] : model.penTip
+    }
+
+    private var overlayPenEnd: CGPoint? {
+        model.phase == .sweepMarking ? model.sweepPenEnds[model.sweepMarkIndex] : model.penEnd
     }
 
     private var handStatus: String {
@@ -82,6 +119,12 @@ struct ContentView: View {
 
             case .sweeping:
                 sweepingControls
+
+            case .sweepFinishing:
+                ProgressView("Saving the last frame…")
+
+            case .sweepMarking:
+                sweepMarkingControls
 
             case .sweepDone:
                 sweepDoneControls
@@ -206,14 +249,35 @@ struct ContentView: View {
     }
 
     @ViewBuilder
+    private var sweepMarkingControls: some View {
+        Text(model.sweepMarkInstruction)
+            .font(.callout.weight(.medium))
+            .multilineTextAlignment(.center)
+        if model.sweepMarkIndex == 1 && model.sweepMarkComplete {
+            HStack {
+                Text("Pen length")
+                TextField("mm", text: $model.sweepPenLengthText)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+                Text("mm")
+            }
+        }
+        HStack {
+            Button("Cancel") { model.retake() }
+                .buttonStyle(.bordered)
+            Button(model.sweepMarkIndex == 0 ? "Next frame" : "Continue") { model.nextSweepMark() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.sweepMarkComplete)
+        }
+    }
+
+    @ViewBuilder
     private var sweepDoneControls: some View {
-        Text("Recorded \(model.sweepFrames.count) frames covering \(Int(model.sweepCoverage.degrees.rounded()))°, about \(model.sweepAveragePoints, specifier: "%.0f") confident hand points per frame.")
+        Text("Recorded \(model.sweepFrames.count) frames covering \(Int(model.sweepCoverage.degrees.rounded()))°, about \(model.sweepAveragePoints, specifier: "%.0f") confident hand points per frame. Pen marked on both frames.")
             .font(.footnote)
             .multilineTextAlignment(.center)
-        Text("3D measurement comes in the next step. For now, export the raw sweep so the triangulation can be built and tested on real data.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
+        sendControls { model.sendSweepToMac() }
         HStack {
             Button("Again") { model.retake() }
                 .buttonStyle(.bordered)
@@ -246,8 +310,12 @@ struct ContentView: View {
         }
     }
 
-    // Mac address field + Send button + result of the upload
     private var sendToMacControls: some View {
+        sendControls { model.sendToMac() }
+    }
+
+    // Mac address field + Send button + result of the upload (shared by quick capture and sweep)
+    private func sendControls(action: @escaping () -> Void) -> some View {
         VStack(spacing: 8) {
             HStack {
                 TextField("Mac address, e.g. 192.168.1.23:8000", text: $model.serverAddress)
@@ -256,7 +324,7 @@ struct ContentView: View {
                     .autocorrectionDisabled()
                     .textFieldStyle(.roundedBorder)
                 Button {
-                    model.sendToMac()
+                    action()
                 } label: {
                     Label("Send", systemImage: "paperplane")
                 }

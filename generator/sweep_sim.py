@@ -51,8 +51,10 @@ def simulated_sweep(points, arc_deg=40, frames=40, radius=0.28, noise_px=1.0,
     return {"schema": "grip-sweep/v1", "coverageDeg": arc_deg, "frames": out}
 
 
-def add_pen_taps(sweep, pen_tip, pen_end, tap_frames=(0, -1), noise_px=1.0, seed=1, length_mm=None):
-    """Simulate the therapist tapping the pen ends on some frames."""
+def add_pen_taps(sweep, pen_tip, pen_end, tap_frames=(0, -1), noise_px=1.0, seed=1, length_mm=None,
+                 embed_camera=False):
+    """Simulate the therapist tapping the pen ends on some frames. With embed_camera,
+    each tap carries its frame's camera and time, like the app's snapshots."""
     rng = np.random.default_rng(seed)
     from sweep3d import frame_view
     taps = []
@@ -61,7 +63,13 @@ def add_pen_taps(sweep, pen_tip, pen_end, tap_frames=(0, -1), noise_px=1.0, seed
         view = frame_view(sweep["frames"][idx])
         tip = np.array(view.project(np.asarray(pen_tip, float))) + rng.normal(0, noise_px, 2)
         end = np.array(view.project(np.asarray(pen_end, float))) + rng.normal(0, noise_px, 2)
-        taps.append({"frame": idx, "tip": tip.tolist(), "end": end.tolist()})
+        tap = {"tip": tip.tolist(), "end": end.tolist()}
+        if embed_camera:
+            f = sweep["frames"][idx]
+            tap.update(t=f["t"], cameraTransform=f["cameraTransform"], intrinsics=f["intrinsics"])
+        else:
+            tap["frame"] = idx
+        taps.append(tap)
     sweep["pen"] = {"taps": taps}
     if length_mm is not None:
         sweep["pen"]["lengthMM"] = length_mm

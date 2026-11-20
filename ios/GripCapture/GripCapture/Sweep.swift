@@ -18,6 +18,7 @@
 import CoreGraphics
 import Foundation
 import simd
+import UIKit
 
 /// Where the camera was and how it sees, for one frame.
 nonisolated struct CameraSnapshot: Sendable {
@@ -72,7 +73,35 @@ nonisolated struct SweepCoverage: Sendable {
     }
 }
 
-// MARK: - Export of the raw sweep (for building the triangulation in step 2)
+// MARK: - Pen marking (step 3)
+
+/// A frozen frame, shown full-screen so the therapist can mark the pen ends on it.
+/// Two are taken per sweep: one when it starts, one when it ends (opposite sides of the arc).
+struct SweepSnapshot {
+    let image: UIImage          // upright (portrait)
+    let camera: CameraSnapshot
+}
+
+nonisolated enum SweepGeometry {
+    /// Convert a point on screen to a pixel in the raw (landscape) camera image,
+    /// for a snapshot shown full-screen with "fill" scaling (like the live camera).
+    ///
+    /// The upright image is the raw image turned 90 degrees clockwise, so it's
+    /// imageSize.height wide and imageSize.width tall. "Fill" scales it up until
+    /// it covers the screen and centers it, cropping the overflow.
+    static func rawPixel(fromScreen p: CGPoint, viewSize: CGSize, imageSize: CGSize) -> CGPoint {
+        let w = imageSize.height, h = imageSize.width          // upright image size
+        let scale = max(viewSize.width / w, viewSize.height / h)
+        let offsetX = (viewSize.width - w * scale) / 2
+        let offsetY = (viewSize.height - h * scale) / 2
+        let u = (p.x - offsetX) / scale / w                    // 0...1 across the upright image
+        let v = (p.y - offsetY) / scale / h                    // 0...1 down the upright image
+        // upright -> raw landscape (undo the clockwise turn), same as the hand tracker
+        return CGPoint(x: v * imageSize.width, y: (1 - u) * imageSize.height)
+    }
+}
+
+// MARK: - Export of the sweep (what the backend's POST /sweeps reads)
 
 nonisolated struct SweepFile: Codable, Sendable {
     var schema = "grip-sweep/v1"
@@ -83,6 +112,21 @@ nonisolated struct SweepFile: Codable, Sendable {
         + "joint x,y: pixels in the raw landscape image, origin top-left."
     var coverageDeg: Double
     var frames: [Frame]
+    var pen: PenInfo?
+
+    struct PenInfo: Codable, Sendable {
+        var lengthMM: Double?
+        var taps: [PenTap]
+    }
+
+    /// The pen ends tapped on one snapshot, with that snapshot's camera.
+    struct PenTap: Codable, Sendable {
+        var t: Double
+        var cameraTransform: [Float]
+        var intrinsics: [Float]
+        var tip: [Double]   // raw image pixels [x, y]
+        var end: [Double]
+    }
 
     struct Frame: Codable, Sendable {
         var t: Double
@@ -100,8 +144,9 @@ nonisolated struct SweepFile: Codable, Sendable {
         var confidence: Double
     }
 
-    init(frames poses: [HandPose], coverageDeg: Double, date: Date = Date()) {
+    init(frames poses: [HandPose], coverageDeg: Double, pen: PenInfo? = nil, date: Date = Date()) {
         createdAt = ISO8601DateFormatter().string(from: date)
+        self.pen = pen
         self.coverageDeg = (coverageDeg * 10).rounded() / 10
         frames = poses.compactMap { pose in
             guard let cam = pose.camera else { return nil }

@@ -15,8 +15,10 @@ enum CapturePhase: Equatable {
     case recording     // collecting frames while the hand holds still
     case markingPen    // video frozen; therapist taps the two pen ends
     case results       // measurements shown
-    case sweeping      // 3D sweep: phone arcs around the still hand
-    case sweepDone     // 3D sweep recorded
+    case sweeping       // 3D sweep: phone arcs around the still hand
+    case sweepFinishing // grabbing the last frame's image
+    case sweepMarking   // marking the pen ends on the first and last frames
+    case sweepDone      // ready to send / export
 }
 
 enum CaptureMode: String, CaseIterable, Identifiable {
@@ -90,8 +92,10 @@ final class CaptureModel {
         }
     }
 
-    /// The camera is paused (frozen on the last frame) while marking and viewing results.
-    var isFrozen: Bool { phase == .markingPen || phase == .results }
+    /// The camera is paused while marking and viewing results.
+    var isFrozen: Bool {
+        phase == .markingPen || phase == .results || phase == .sweepMarking || phase == .sweepDone
+    }
 
     // MARK: Ready-to-capture check (live)
 
@@ -141,6 +145,9 @@ final class CaptureModel {
         sweepFrames = []
         sweepCoverage = SweepCoverage()
         sweepExportURL = nil
+        sweepSnapshots = []
+        wantsSnapshot = true          // still image of the first frame, for marking the pen
+        uploadState = .idle
         errorMessage = nil
         phase = .sweeping
         Task {
@@ -156,12 +163,131 @@ final class CaptureModel {
             phase = .live
             return
         }
+        wantsSnapshot = true          // still image of the last frame; marking starts when it arrives
+        phase = .sweepFinishing
+    }
+
+    // MARK: 3D sweep (step 3: marking the pen on the first and last frames)
+
+    /// Set to ask the camera for a still image of the next frame.
+    var wantsSnapshot = false
+    private(set) var sweepSnapshots: [SweepSnapshot] = []
+    /// 0 = marking on the first frame, 1 = on the last frame.
+    var sweepMarkIndex = 0
+    var sweepPenTips: [CGPoint?] = [nil, nil]
+    var sweepPenEnds: [CGPoint?] = [nil, nil]
+    var sweepPenLengthText = "140"
+    /// Full-screen size the snapshot is shown at (needed to convert taps to image pixels).
+    var sweepViewSize: CGSize = .zero
+
+    func receiveSnapshot(_ snapshot: SweepSnapshot) {
+        sweepSnapshots.append(snapshot)
+        guard phase == .sweepFinishing else { return }
+        guard sweepSnapshots.count >= 2 else {
+            errorMessage = "Couldn't save the frames for marking the pen. Try again."
+            phase = .live
+            return
+        }
+        sweepMarkIndex = 0
+        sweepPenTips = [nil, nil]
+        sweepPenEnds = [nil, nil]
+        phase = .sweepMarking
+    }
+
+    /// The frame being marked: the first one, then the last one.
+    var currentMarkSnapshot: SweepSnapshot? {
+        sweepMarkIndex == 0 ? sweepSnapshots.first : sweepSnapshots.last
+    }
+
+    /// Same as the quick capture: tip, then end, a third placement starts over.
+    func placeSweepPen(at point: CGPoint) {
+        guard phase == .sweepMarking else { return }
+        let i = sweepMarkIndex
+        if sweepPenTips[i] == nil {
+            sweepPenTips[i] = point
+        } else if sweepPenEnds[i] == nil {
+            sweepPenEnds[i] = point
+        } else {
+            sweepPenTips[i] = point
+            sweepPenEnds[i] = nil
+        }
+    }
+
+    var sweepMarkComplete: Bool {
+        sweepPenTips[sweepMarkIndex] != nil && sweepPenEnds[sweepMarkIndex] != nil
+    }
+
+    var sweepMarkInstruction: String {
+        let which = sweepMarkIndex == 0 ? "first frame (1 of 2)" : "last frame (2 of 2)"
+        if sweepPenTips[sweepMarkIndex] == nil { return "\(which): put the crosshair on the pen's writing tip" }
+        if sweepPenEnds[sweepMarkIndex] == nil { return "\(which): now the other end of the pen" }
+        return sweepMarkIndex == 0 ? "Looks good? Next frame." : "Enter the pen length (optional), then Continue."
+    }
+
+    func nextSweepMark() {
+        guard sweepMarkComplete else { return }
+        if sweepMarkIndex == 0 {
+            sweepMarkIndex = 1
+            return
+        }
         do {
-            sweepExportURL = try SweepFile(frames: sweepFrames, coverageDeg: sweepCoverage.degrees).write()
+            sweepExportURL = try buildSweepFile().write()
+            phase = .sweepDone
         } catch {
             errorMessage = "Couldn't save the sweep: \(error.localizedDescription)"
         }
-        phase = .sweepDone
+    }
+
+    private func buildSweepFile() -> SweepFile {
+        let snapshots = [sweepSnapshots.first, sweepSnapshots.last].compactMap { $0 }
+        var taps: [SweepFile.PenTap] = []
+        for (i, snap) in snapshots.enumerated() {
+            guard let tip = sweepPenTips[i], let end = sweepPenEnds[i] else { continue }
+            let rawTip = SweepGeometry.rawPixel(fromScreen: tip, viewSize: sweepViewSize, imageSize: snap.camera.imageSize)
+            let rawEnd = SweepGeometry.rawPixel(fromScreen: end, viewSize: sweepViewSize, imageSize: snap.camera.imageSize)
+            taps.append(SweepFile.PenTap(t: snap.camera.timestamp,
+                                         cameraTransform: snap.camera.transform,
+                                         intrinsics: snap.camera.intrinsics,
+                                         tip: [Double(rawTip.x), Double(rawTip.y)],
+                                         end: [Double(rawEnd.x), Double(rawEnd.y)]))
+        }
+        let length = Double(sweepPenLengthText.replacingOccurrences(of: ",", with: "."))
+        return SweepFile(frames: sweepFrames, coverageDeg: sweepCoverage.degrees,
+                         pen: SweepFile.PenInfo(lengthMM: length, taps: taps))
+    }
+
+    func sendSweepToMac() {
+        guard let sweepExportURL else { return }
+        uploadState = .sending
+        let address = serverAddress
+        Task {
+            do {
+                let result = try await Uploader.upload(fileURL: sweepExportURL, to: address, path: "/sweeps")
+                let label = { (m: String?) -> String in
+                    switch m {
+                    case "3d": return "3D"
+                    case "2d": return "2D"
+                    default: return "estimated"
+                    }
+                }
+                var summary = ["Thumb", "Index", "Middle"]
+                    .map { "\($0): \(label(result.methods?[$0]))" }
+                    .joined(separator: " · ")
+                if let pen = result.notes.first(where: { $0.hasPrefix("Pen measured") }) {
+                    summary += "\n\(pen)"
+                }
+                summary += "\nGrip ready: \(Int(result.gripLengthMM.rounded())) mm long."
+                if !result.problems.isEmpty {
+                    summary += " Design problems: \(result.problems.joined(separator: "; "))"
+                }
+                if let warning = result.notes.first(where: { $0.hasPrefix("WARNING") }) {
+                    summary += "\n\(warning)"
+                }
+                uploadState = .done(summary)
+            } catch {
+                uploadState = .failed(error.localizedDescription)
+            }
+        }
     }
 
     /// Average number of confident points per recorded frame (a rough quality signal).
@@ -253,6 +379,10 @@ final class CaptureModel {
         sweepFrames = []
         sweepCoverage = SweepCoverage()
         sweepExportURL = nil
+        sweepSnapshots = []
+        wantsSnapshot = false
+        sweepPenTips = [nil, nil]
+        sweepPenEnds = [nil, nil]
         errorMessage = nil
         phase = .live
     }

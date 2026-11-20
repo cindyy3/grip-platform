@@ -37,7 +37,7 @@ def pen_basis():
     return u, e1, np.cross(u, e1)
 
 
-def build_hand(truth=TRUTH):
+def build_hand(truth=TRUTH, pad_radius=PAD_RADIUS):
     """3D joint positions for fingers placed exactly per `truth`."""
     u, e1, e2 = pen_basis()
     points = {}
@@ -45,7 +45,7 @@ def build_hand(truth=TRUTH):
         a_r, t_r = np.radians(a), np.radians(tilt)
         r_hat = np.cos(a_r) * e1 + np.sin(a_r) * e2
         t_hat = np.cross(u, r_hat)
-        pad = PEN_TIP + h / 1000 * u + PAD_RADIUS * r_hat
+        pad = PEN_TIP + h / 1000 * u + pad_radius * r_hat
         groove_axis = np.cos(t_r) * u - np.sin(t_r) * t_hat   # generator convention
         d = -groove_axis                                       # finger points toward the pen tip
         mid_p = pad - 0.65 * b2 / 1000 * d
@@ -55,9 +55,10 @@ def build_hand(truth=TRUTH):
     return points
 
 
-def make_sweep(points=None, **kw):
+def make_sweep(points=None, embed_camera=False, **kw):
     sweep = simulated_sweep(points or build_hand(), center=PEN_TIP + 0.02 * PEN_AXIS, **kw)
-    return add_pen_taps(sweep, PEN_TIP, PEN_TIP + PEN_LEN * PEN_AXIS, length_mm=140)
+    return add_pen_taps(sweep, PEN_TIP, PEN_TIP + PEN_LEN * PEN_AXIS, length_mm=140,
+                        embed_camera=embed_camera)
 
 
 def angle_diff(a, b):
@@ -142,6 +143,39 @@ def test_pen_taps_from_one_viewpoint_are_rejected():
 def test_pen_length_reported():
     _, notes = sweep_to_capture(make_sweep())
     assert any("Pen measured 140 mm in 3D (entered 140 mm)" in n for n in notes)
+    assert not any("WARNING" in n for n in notes)
+
+
+def test_entered_pen_length_rescales_3d_distances():
+    # the true pen is 140 mm; entering 147 (+5%) means "the world is 5% bigger than ARKit thinks"
+    sweep = make_sweep()
+    sweep["pen"]["lengthMM"] = 147
+    m = measure_sweep(sweep)
+    for finger, (h, *_ ) in TRUTH.items():
+        assert m.fingers[finger].height_mm == pytest.approx(h * 1.05, abs=1.5), finger
+    assert any("scaled by 1.05" in n for n in m.notes)
+    assert not any("WARNING" in n for n in m.notes)
+
+
+def test_big_pen_length_mismatch_warns():
+    sweep = make_sweep()
+    sweep["pen"]["lengthMM"] = 120
+    m = measure_sweep(sweep)
+    assert any("WARNING" in n and "off from what was entered" in n for n in m.notes)
+
+
+def test_no_entered_length_uses_3d_length():
+    sweep = make_sweep()
+    del sweep["pen"]["lengthMM"]
+    m = measure_sweep(sweep)
+    assert any("no length entered" in n for n in m.notes)
+    assert m.fingers["Index"].height_mm == pytest.approx(20, abs=1.5)
+
+
+def test_pad_far_from_pen_is_not_trusted_in_3d():
+    # pads 22 mm from the pen's center line: not really on the pen
+    m = measure_sweep(make_sweep(build_hand(pad_radius=0.022)))
+    assert all(f.source != "3d" for f in m.fingers.values())
 
 
 def test_sweep_builds_a_grip_with_measured_angles(tmp_path):
@@ -157,3 +191,13 @@ def test_sweep_builds_a_grip_with_measured_angles(tmp_path):
     out = tmp_path / "g.stl"
     generate(params, str(out))
     assert trimesh.load(out).is_watertight
+
+
+def test_taps_with_their_own_camera_work_like_frame_taps():
+    # the app sends taps with the snapshot's own camera instead of a frame index
+    a = measure_sweep(make_sweep())
+    b = measure_sweep(make_sweep(embed_camera=True))
+    assert b.pen.length_mm == pytest.approx(a.pen.length_mm, abs=0.01)
+    for finger in TRUTH:
+        assert b.fingers[finger].source == a.fingers[finger].source
+        assert b.fingers[finger].height_mm == pytest.approx(a.fingers[finger].height_mm, abs=0.01)

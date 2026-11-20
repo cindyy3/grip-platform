@@ -10,7 +10,9 @@
 
 import SwiftUI
 import ARKit
+import CoreImage
 import RealityKit
+import UIKit
 
 struct CameraView: UIViewRepresentable {
     let model: CaptureModel
@@ -44,6 +46,7 @@ struct CameraView: UIViewRepresentable {
         weak var arView: ARView?
         let config = ARWorldTrackingConfiguration()
         private let handTracker = HandTracker()
+        private let ciContext = CIContext()
         private var frameCount = 0
         private var windowStart: TimeInterval = 0
         private var isFrozen = false
@@ -84,6 +87,13 @@ struct CameraView: UIViewRepresentable {
                                             transform: currentFrame.camera.transform,
                                             intrinsics: currentFrame.camera.intrinsics,
                                             imageSize: currentFrame.camera.imageResolution)
+                // The sweep asks for a still image of this frame (at its start and end)
+                if self.model.wantsSnapshot {
+                    self.model.wantsSnapshot = false
+                    if let image = self.makeImage(currentFrame.capturedImage) {
+                        self.model.receiveSnapshot(SweepSnapshot(image: image, camera: camera))
+                    }
+                }
                 self.handTracker.process(pixelBuffer: currentFrame.capturedImage,
                                          timestamp: t,
                                          displayTransform: transform,
@@ -99,6 +109,13 @@ struct CameraView: UIViewRepresentable {
                 self.model.trackingStatus = text
                 self.model.isTrackingGood = good
             }
+        }
+
+        /// Copy a camera frame into an upright UIImage (only done twice per sweep).
+        private func makeImage(_ buffer: CVPixelBuffer) -> UIImage? {
+            let ci = CIImage(cvPixelBuffer: buffer)
+            guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return nil }
+            return UIImage(cgImage: cg, scale: 1, orientation: .right)
         }
 
         private func countFrame(at t: TimeInterval) {

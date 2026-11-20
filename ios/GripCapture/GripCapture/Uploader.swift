@@ -11,6 +11,8 @@ import Foundation
 /// What the backend sends back after building a grip (matches POST /captures in backend/main.py).
 nonisolated struct UploadResult: Decodable, Sendable {
     let id: String
+    /// How each finger was measured: "3d", "2d" or "estimated" (newer servers only).
+    let methods: [String: String]?
     let measured: [String]
     let estimated: [String]
     let notes: [String]
@@ -36,22 +38,23 @@ nonisolated enum Uploader {
     }
 
     /// Turns what the user typed ("192.168.1.23", "my-mac.local:8000", "http://...") into a full URL.
-    static func endpoint(from address: String) -> URL? {
+    static func endpoint(from address: String, path: String = "/captures") -> URL? {
         var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if !text.contains("://") { text = "http://" + text }
         guard var parts = URLComponents(string: text), parts.host?.isEmpty == false else { return nil }
         if parts.port == nil { parts.port = 8000 }
-        parts.path = "/captures"
+        parts.path = path
         return parts.url
     }
 
-    static func upload(fileURL: URL, to address: String) async throws -> UploadResult {
-        guard let url = endpoint(from: address) else { throw UploadError.badAddress }
+    /// path: "/captures" for a quick 2D capture, "/sweeps" for a 3D sweep.
+    static func upload(fileURL: URL, to address: String, path: String = "/captures") async throws -> UploadResult {
+        guard let url = endpoint(from: address, path: path) else { throw UploadError.badAddress }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 30   // building the STL takes a second or two
+        request.timeoutInterval = 60   // a sweep's 3D math + STL build can take several seconds
 
         let body = try Data(contentsOf: fileURL)
         let (data, response) = try await URLSession.shared.upload(for: request, from: body)
