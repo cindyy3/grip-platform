@@ -8,7 +8,8 @@ It prints the address to type into the app (your Mac's address on the Wi-Fi).
 Then open http://localhost:8000/docs to try the API in a browser.
 
 Everything is saved under backend/data/ (kept out of git):
-    data/captures/<id>.json   what the app sent
+    data/captures/<id>.json   what the app sent (quick 2D capture)
+    data/sweeps/<id>.json     what the app sent (3D sweep)
     data/grips/<id>.json      grip settings made from it
     data/grips/<id>.stl       the 3D model
 
@@ -35,6 +36,8 @@ from capture_to_grip import (  # noqa: E402
     FINGER_ORDER, capture_to_params, grip_start_from_tip, to_settings_dict, validate_capture,
 )
 from grip_generator import check, fit_length, generate  # noqa: E402
+from sweep3d import SCHEMA as SWEEP_SCHEMA  # noqa: E402
+from sweep_measure import sweep_to_capture  # noqa: E402
 
 app = FastAPI(title="Grip backend")
 
@@ -65,9 +68,8 @@ def upload_capture(capture: dict = Body(...),
     """
     # Save first, so a capture that fails to convert can still be inspected later.
     capture_id = new_id()
-    captures_dir, grips_dir = data_dir() / "captures", data_dir() / "grips"
+    captures_dir = data_dir() / "captures"
     captures_dir.mkdir(parents=True, exist_ok=True)
-    grips_dir.mkdir(parents=True, exist_ok=True)
     (captures_dir / f"{capture_id}.json").write_text(json.dumps(capture, indent=2))
 
     try:
@@ -75,6 +77,36 @@ def upload_capture(capture: dict = Body(...),
         params, notes = capture_to_params(capture, pen_diameter)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=f"{e} (saved as capture {capture_id})")
+    return build_grip(capture_id, capture, params, notes)
+
+
+@app.post("/sweeps")
+def upload_sweep(sweep: dict = Body(...),
+                 pen_diameter: float | None = Query(None, gt=3, lt=40,
+                                                    description="pen diameter in mm")):
+    """Save a 3D sweep (with pen taps), measure the fingers in 3D (falling back to
+    2D, then defaults), build the grip, and return a summary."""
+    sweep_id = new_id()
+    sweeps_dir = data_dir() / "sweeps"
+    sweeps_dir.mkdir(parents=True, exist_ok=True)
+    (sweeps_dir / f"{sweep_id}.json").write_text(json.dumps(sweep))
+
+    try:
+        if not isinstance(sweep, dict) or sweep.get("schema") != SWEEP_SCHEMA:
+            raise ValueError(f"expected schema '{SWEEP_SCHEMA}'. Is this a GripCapture sweep?")
+        if not sweep.get("frames"):
+            raise ValueError("the sweep has no frames")
+        capture, sweep_notes = sweep_to_capture(sweep)
+        params, notes = capture_to_params(capture, pen_diameter)
+    except (ValueError, KeyError, IndexError) as e:
+        raise HTTPException(status_code=422, detail=f"{e} (saved as sweep {sweep_id})")
+    return build_grip(sweep_id, capture, params, sweep_notes + notes)
+
+
+def build_grip(capture_id: str, capture: dict, params, notes: list[str]) -> dict:
+    """Shared by /captures and /sweeps: save settings, build the STL, summarize."""
+    grips_dir = data_dir() / "grips"
+    grips_dir.mkdir(parents=True, exist_ok=True)
     (grips_dir / f"{capture_id}.json").write_text(
         json.dumps(to_settings_dict(params, capture, notes), indent=2))
 
@@ -89,6 +121,9 @@ def upload_capture(capture: dict = Body(...),
                  if fingers[n]["source"] != "measured" or any(n + ": estimated" in x for x in notes)]
     return {
         "id": capture_id,
+        # how each finger was measured: "3d", "2d" or "estimated"
+        "methods": {n: ("estimated" if n in estimated else fingers[n].get("method", "2d"))
+                    for n in FINGER_ORDER},
         "measured": [n for n in FINGER_ORDER if n not in estimated],
         "estimated": estimated,
         "notes": notes,

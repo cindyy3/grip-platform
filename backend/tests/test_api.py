@@ -79,3 +79,38 @@ def test_off_pen_finger_reported_as_estimated(client, capture):
 def test_stl_download_rejects_bad_ids(client):
     assert client.get("/grips/..%2Fsecret.stl").status_code in (400, 404)
     assert client.get("/grips/nope.stl").status_code == 404
+
+
+# ---------- 3D sweeps ----------
+
+def _sim_sweep():
+    # reuse the simulated hand from the sweep measurement tests
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "generator" / "tests"))
+    from test_sweep_measure import make_sweep
+    return make_sweep()
+
+
+def test_sweep_upload_builds_grip_with_3d_fingers(client, tmp_path):
+    r = client.post("/sweeps", json=_sim_sweep())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["methods"] == {"Thumb": "3d", "Index": "3d", "Middle": "3d"}
+    assert any("Pen measured" in n for n in body["notes"])
+    assert body["problems"] == []
+    assert (tmp_path / "sweeps" / f"{body['id']}.json").exists()
+    assert client.get(body["stlURL"]).status_code == 200
+
+
+def test_sweep_without_pen_taps_is_rejected_but_saved(client, tmp_path):
+    sweep = _sim_sweep()
+    del sweep["pen"]
+    r = client.post("/sweeps", json=sweep)
+    assert r.status_code == 422
+    assert "pen taps" in r.json()["detail"]
+    assert len(list((tmp_path / "sweeps").glob("*.json"))) == 1
+
+
+def test_quick_capture_reports_2d_methods(client, capture):
+    body = client.post("/captures", json=capture).json()
+    assert body["methods"] == {"Thumb": "2d", "Index": "estimated", "Middle": "2d"}

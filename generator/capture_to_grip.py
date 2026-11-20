@@ -112,10 +112,19 @@ def capture_to_params(capture: dict, pen_diameter: float | None = None) -> tuple
     for name in FINGER_ORDER:
         f, d = fingers[name], default_grooves[name]
         if f["source"] == "measured":
-            # Keep the sign (direction) of the default tilt; the camera only gives the size.
-            sign = -1 if d.tilt < 0 else 1
-            grooves.append(replace(d, height=round(f["heightMM"], 1), tilt=round(sign * f["tiltDeg"], 1)))
-            notes.append(f"{name}: measured, {f['heightMM']:.0f} mm from pen tip, tilt {f['tiltDeg']:.0f} deg")
+            # A 2D capture only gives the tilt's size, so keep the default's direction.
+            # A 3D sweep knows the direction ("tiltSigned") and the angle around the pen.
+            if f.get("tiltSigned"):
+                tilt = f["tiltDeg"]
+            else:
+                tilt = (-1 if d.tilt < 0 else 1) * f["tiltDeg"]
+            angle = f.get("angleDeg", d.angle)
+            grooves.append(replace(d, height=round(f["heightMM"], 1), tilt=round(tilt, 1),
+                                   angle=round(angle, 1)))
+            method = f" ({f['method']})" if f.get("method") else ""
+            extra = f", angle {angle:.0f} deg" if "angleDeg" in f else ""
+            notes.append(f"{name}: measured{method}, {f['heightMM']:.0f} mm from pen tip, "
+                         f"tilt {tilt:.0f} deg{extra}")
         else:
             grooves.append(replace(d, height=round(d.height + offset, 1)))
             reason = "; ".join(f.get("notes", [])) or "not measured"

@@ -14,43 +14,9 @@ from sweep3d import (
     bone_report, finger_reliability, GRIP_FINGERS,
 )
 
-FX = FY = 1484.0
-CX, CY = 961.0, 720.0
+from sweep_sim import CX, CY, FX, FY, look_at, simulated_sweep
+
 REAL_SWEEPS = sorted((Path(__file__).parent.parent / "examples" / "sweeps").glob("*.json"))
-
-
-def look_at(position, target):
-    """Camera-to-world rotation for a camera at `position` looking at `target` (ARKit style:
-    camera looks down -Z, +Y roughly up)."""
-    back = position - target
-    back /= np.linalg.norm(back)                  # +Z points away from what we look at
-    right = np.cross([0, 1, 0], back)
-    right /= np.linalg.norm(right)
-    up = np.cross(back, right)
-    return np.column_stack([right, up, back])
-
-
-def simulated_sweep(points, arc_deg=40, frames=40, radius=0.28, noise_px=1.0, drift_per_frame=None, seed=0):
-    """Frames in the app's export format, for a camera arcing around the origin."""
-    rng = np.random.default_rng(seed)
-    out = []
-    for k in range(frames):
-        a = np.radians(-arc_deg / 2 + arc_deg * k / (frames - 1))
-        pos = np.array([radius * np.sin(a), 0.05, radius * np.cos(a)])
-        R = look_at(pos, np.zeros(3))
-        T = np.eye(4)
-        T[:3, :3], T[:3, 3] = R, pos
-        view = View(pos, R, FX, FY, CX, CY)
-        shift = drift_per_frame * k if drift_per_frame is not None else np.zeros(3)
-        joints = []
-        for name, X in points.items():
-            u, v = view.project(np.asarray(X) + shift)
-            joints.append({"name": name, "x": u + rng.normal(0, noise_px), "y": v + rng.normal(0, noise_px),
-                           "confidence": 0.9})
-        out.append({"t": k / 15, "cameraTransform": T.T.flatten().tolist(),
-                    "intrinsics": [FX, 0, 0, 0, FY, 0, CX, CY, 1], "imageWidth": 1920, "imageHeight": 1440,
-                    "joints": joints})
-    return {"schema": "grip-sweep/v1", "coverageDeg": arc_deg, "frames": out}
 
 
 HAND = {   # a few made-up points, meters, near the origin
