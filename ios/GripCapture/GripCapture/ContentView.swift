@@ -11,36 +11,157 @@ struct ContentView: View {
     @State private var model = CaptureModel()
 
     var body: some View {
-        ZStack(alignment: .top) {
-            CameraView(model: model)
+        ZStack {
+            CameraView(model: model, isFrozen: model.isFrozen)
                 .ignoresSafeArea()
 
-            HandOverlay(hand: model.hand)
+            // While frozen, show the steadied capture instead of the live points.
+            // This view also handles placing the pen ends (same coordinates as the drawing).
+            HandOverlay(hand: model.isFrozen ? model.captured?.pose : model.hand,
+                        penTip: model.penTip,
+                        penEnd: model.penEnd,
+                        isPlacing: model.phase == .markingPen,
+                        onPlace: { point in model.tap(at: point) })
                 .ignoresSafeArea()
 
-            // Status bar: ARKit tracking state, hand points, frame rate
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(model.isTrackingGood ? Color.green : Color.orange)
-                    .frame(width: 10, height: 10)
-                Text(model.trackingStatus)
+            VStack {
+                statusBar
                 Spacer()
-                Text(handStatus)
-                    .monospacedDigit()
-                Text("\(model.framesPerSecond) fps")
-                    .monospacedDigit()
+                bottomPanel
             }
-            .font(.footnote.weight(.medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
             .padding()
         }
     }
 
+    // MARK: Top: ARKit tracking state, hand points, frame rate
+    private var statusBar: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(model.isTrackingGood ? Color.green : Color.orange)
+                .frame(width: 10, height: 10)
+            Text(model.trackingStatus)
+            Spacer()
+            Text(handStatus)
+                .monospacedDigit()
+            Text("\(model.framesPerSecond) fps")
+                .monospacedDigit()
+        }
+        .font(.footnote.weight(.medium))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
+
     private var handStatus: String {
+        if model.isFrozen { return "Frozen" }
         guard let hand = model.hand else { return "No hand" }
         return "\(hand.goodPointCount)/21 pts"
+    }
+
+    // MARK: Bottom: controls for each step
+    private var bottomPanel: some View {
+        VStack(spacing: 12) {
+            if let error = model.errorMessage {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
+
+            switch model.phase {
+            case .live:
+                liveGuidance
+                Button("Capture") { model.startRecording() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!model.isReadyToCapture)
+                if model.hand != nil && !model.isReadyToCapture {
+                    Button("Capture anyway (hidden fingers will be estimated)") {
+                        model.startRecording()
+                    }
+                    .font(.footnote)
+                }
+
+            case .recording:
+                ProgressView("Hold still…")
+
+            case .markingPen:
+                Text(model.penInstruction)
+                    .font(.callout.weight(.medium))
+                    .multilineTextAlignment(.center)
+                if model.penEnd != nil {
+                    HStack {
+                        Text("Pen length")
+                        TextField("mm", text: $model.penLengthText)
+                            .keyboardType(.decimalPad)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                        Text("mm")
+                    }
+                    Button("Measure") { model.measure() }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("Retake") { model.retake() }
+
+            case .results:
+                ForEach(model.measurements) { m in
+                    resultRow(m)
+                }
+                Text("\(model.measuredCount) of \(model.measurements.count) fingers measured. Heights are from the pen's writing tip; tilt is as the camera sees it. Estimated = default value.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Retake") { model.retake() }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    @ViewBuilder
+    private var liveGuidance: some View {
+        if model.hand == nil {
+            Text("Show the hand holding the pen, from the side.")
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+        } else if model.isReadyToCapture {
+            Text("All fingertips visible. Hold still and capture.")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.green)
+                .multilineTextAlignment(.center)
+        } else {
+            Text("Can't clearly see: \(model.missingDescription).\nTry turning the hand or the phone.")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private func resultRow(_ m: FingerMeasurement) -> some View {
+        let isMeasured = m.source == .measured
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(m.finger)
+                    .fontWeight(.semibold)
+                    .frame(width: 64, alignment: .leading)
+                Text("\(m.heightMM, specifier: "%.0f") mm up")
+                Spacer()
+                Text("tilt \(m.tiltDeg, specifier: "%.0f")°")
+                Text(isMeasured ? "measured" : "estimated")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((isMeasured ? Color.green : Color.orange).opacity(0.25), in: Capsule())
+            }
+            .monospacedDigit()
+            ForEach(m.notes, id: \.self) { note in
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
     }
 }
 

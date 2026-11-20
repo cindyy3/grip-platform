@@ -14,6 +14,8 @@ import RealityKit
 
 struct CameraView: UIViewRepresentable {
     let model: CaptureModel
+    /// When true, the camera pauses and the screen keeps showing the last frame.
+    var isFrozen: Bool = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -23,13 +25,13 @@ struct CameraView: UIViewRepresentable {
         let arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
         arView.session.delegate = context.coordinator
         context.coordinator.arView = arView
-
-        let config = ARWorldTrackingConfiguration()
-        arView.session.run(config)
+        arView.session.run(context.coordinator.config)
         return arView
     }
 
-    func updateUIView(_ uiView: ARView, context: Context) {}
+    func updateUIView(_ uiView: ARView, context: Context) {
+        context.coordinator.setFrozen(isFrozen, view: uiView)
+    }
 
     static func dismantleUIView(_ uiView: ARView, coordinator: Coordinator) {
         uiView.session.pause()
@@ -40,15 +42,29 @@ struct CameraView: UIViewRepresentable {
     final class Coordinator: NSObject, ARSessionDelegate {
         let model: CaptureModel
         weak var arView: ARView?
+        let config = ARWorldTrackingConfiguration()
         private let handTracker = HandTracker()
         private var frameCount = 0
         private var windowStart: TimeInterval = 0
+        private var isFrozen = false
 
         init(model: CaptureModel) {
             self.model = model
             super.init()
             handTracker.onResult = { [weak self] pose in
-                self?.model.hand = pose
+                self?.model.receive(pose)
+            }
+        }
+
+        /// Pausing an ARKit session leaves the last frame on screen, which is
+        /// exactly the "frozen" view we want for tapping the pen ends.
+        func setFrozen(_ frozen: Bool, view: ARView) {
+            guard frozen != isFrozen else { return }
+            isFrozen = frozen
+            if frozen {
+                view.session.pause()
+            } else {
+                view.session.run(config)
             }
         }
 
