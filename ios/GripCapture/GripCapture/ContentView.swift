@@ -111,8 +111,18 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button("Retake") { model.retake() }
-                    .buttonStyle(.bordered)
+                HStack {
+                    Button("Retake") { model.retake() }
+                        .buttonStyle(.bordered)
+                    if let url = model.exportURL {
+                        ShareLink(item: url,
+                                  preview: SharePreview("Grip capture",
+                                                        image: Image(systemName: "hand.raised"))) {
+                            Label("Export", systemImage: "square.and.arrow.up")
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
             }
         }
         .padding()

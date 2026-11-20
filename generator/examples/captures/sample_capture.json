@@ -1,0 +1,17 @@
+{
+  "schema": "grip-capture/v1",
+  "_note": "Made-up example in the format the GripCapture app exports. Index finger hidden (estimated).",
+  "createdAt": "2026-11-19T20:30:00Z",
+  "app": "GripCapture",
+  "object": {"type": "pen", "lengthMM": 140},
+  "frameCount": 30,
+  "fingers": [
+    {"finger": "Thumb", "heightMM": 24.0, "tiltDeg": 38.0, "source": "measured", "notes": []},
+    {"finger": "Index", "heightMM": 17.0, "tiltDeg": 20.0, "source": "estimated",
+     "notes": ["Point moved 4.2 mm while still (probably a guess)"]},
+    {"finger": "Middle", "heightMM": 19.5, "tiltDeg": 64.0, "source": "measured", "notes": []}
+  ],
+  "joints": [
+    {"name": "thumbTip", "alongMM": 27.1, "acrossMM": 5.2, "confidence": 0.86, "seenFraction": 1.0, "spreadMM": 0.9}
+  ]
+}

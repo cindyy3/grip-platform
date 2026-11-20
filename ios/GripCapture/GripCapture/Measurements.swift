@@ -37,19 +37,29 @@ nonisolated struct SteadyHand: Sendable {
 }
 
 extension HandPose {
-    /// Combine many frames into one steadier pose. For each joint, take the
-    /// median position across the frames where it was seen (the median ignores
-    /// the occasional frame where a point jumps somewhere wrong), and record how
-    /// often it was seen and how much it moved.
+    /// Combine many frames into one steadier pose.
+    ///
+    /// 1. Remove drift: a handheld phone (or a not-quite-still hand) makes the
+    ///    whole hand slide a few mm over 2 seconds. Each frame is shifted to line
+    ///    up with the last good frame, which is also the frozen frame the pen is
+    ///    tapped on, so the hand and the pen taps match.
+    /// 2. For each joint, take the median position across the frames where it
+    ///    was seen, and record how often it was seen and how much it still
+    ///    moved after drift removal. Real points barely move; guessed hidden
+    ///    points keep jittering.
     nonisolated static func steady(_ samples: [HandPose],
                                    totalFrames: Int,
                                    minSeenFraction: Double = 0.5) -> SteadyHand? {
-        guard totalFrames > 0 else { return nil }
+        guard totalFrames > 0,
+              let reference = samples.last(where: { $0.goodPointCount >= 6 }) ?? samples.last
+        else { return nil }
+        let aligned = samples.compactMap { align($0, to: reference) }
+
         var joints: [Joint: HandPoint] = [:]
         var stats: [Joint: JointStats] = [:]
 
         for joint in Joint.allCases {
-            let points = samples.compactMap { $0.joints[joint] }
+            let points = aligned.compactMap { $0.joints[joint] }
             let seen = Double(points.count) / Double(totalFrames)
             guard seen >= minSeenFraction, points.count >= 3 else { continue }
 
@@ -70,6 +80,31 @@ extension HandPose {
         }
         guard !joints.isEmpty else { return nil }
         return SteadyHand(pose: HandPose(joints: joints), stats: stats, frameCount: totalFrames)
+    }
+
+    /// Shift a frame so its hand lines up with the reference frame (undoes drift
+    /// of the whole hand or phone). The shift is the median offset of confident
+    /// points both frames share, so one jumping point doesn't throw it off.
+    /// Returns nil if the frames share too few confident points to line up.
+    nonisolated static func align(_ frame: HandPose, to reference: HandPose,
+                                  minShared: Int = 4) -> HandPose? {
+        var dxs: [CGFloat] = []
+        var dys: [CGFloat] = []
+        for (joint, p) in frame.joints where p.confidence >= goodConfidence {
+            guard let r = reference.joints[joint], r.confidence >= goodConfidence else { continue }
+            dxs.append(p.location.x - r.location.x)
+            dys.append(p.location.y - r.location.y)
+        }
+        guard dxs.count >= minShared else { return nil }
+        let dx = dxs.sorted()[dxs.count / 2]
+        let dy = dys.sorted()[dys.count / 2]
+
+        var shifted: [Joint: HandPoint] = [:]
+        for (joint, p) in frame.joints {
+            shifted[joint] = HandPoint(location: CGPoint(x: p.location.x - dx, y: p.location.y - dy),
+                                       confidence: p.confidence)
+        }
+        return HandPose(joints: shifted)
     }
 }
 
@@ -189,10 +224,12 @@ nonisolated enum Measurements {
             let cosAngle = abs((dir.dx * u.dx + dir.dy * u.dy) / dirLength)
             let tilt = acos(min(1, cosAngle)) * 180 / .pi
 
-            var notes: [String] = []
+            // 4. Is the pad actually on the pen? A thumb wrapped in front of the pen
+            //    can look like it's touching from the side, but its pad is off the line.
             let offAxisMM = Double(across) * mmPerPoint
             if offAxisMM > maxOffAxisMM {
-                notes.append("\(Int(offAxisMM)) mm from the pen line: finger may not be on the pen, or redo the pen taps")
+                results.append(estimated(String(format: "Pad is %.0f mm from the pen line (probably not touching the pen here, or redo the pen taps)", offAxisMM)))
+                continue
             }
 
             results.append(FingerMeasurement(
@@ -200,7 +237,7 @@ nonisolated enum Measurements {
                 heightMM: Double(along) * mmPerPoint,
                 tiltDeg: Double(tilt),
                 source: .measured,
-                notes: notes
+                notes: []
             ))
         }
         return results

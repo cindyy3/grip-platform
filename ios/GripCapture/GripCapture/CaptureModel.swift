@@ -42,6 +42,8 @@ final class CaptureModel {
     var penEnd: CGPoint?
     var penLengthText: String = "140"
     var measurements: [FingerMeasurement] = []
+    /// The exported JSON file for the current results (shared with the share sheet).
+    var exportURL: URL?
     var errorMessage: String?
 
     /// The camera is paused (frozen on the last frame) while marking and viewing results.
@@ -127,7 +129,19 @@ final class CaptureModel {
         }
         measurements = Measurements.compute(steady: captured, penTip: tip, penEnd: end, penLengthMM: length)
         errorMessage = measurements.isEmpty ? "The pen taps are too close together. Redo them." : nil
-        if !measurements.isEmpty { phase = .results }
+        guard !measurements.isEmpty else { return }
+
+        // Save the export file now, so the Export button can share it right away.
+        exportURL = nil
+        if let file = CaptureExport.make(steady: captured, penTip: tip, penEnd: end,
+                                         penLengthMM: length, measurements: measurements) {
+            do {
+                exportURL = try CaptureExport.write(file)
+            } catch {
+                errorMessage = "Couldn't save the export file: \(error.localizedDescription)"
+            }
+        }
+        phase = .results
     }
 
     var measuredCount: Int { measurements.filter { $0.source == .measured }.count }
@@ -139,6 +153,7 @@ final class CaptureModel {
         penTip = nil
         penEnd = nil
         measurements = []
+        exportURL = nil
         errorMessage = nil
         phase = .live
     }

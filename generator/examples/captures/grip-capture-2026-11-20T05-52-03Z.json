@@ -1,0 +1,209 @@
+{
+  "app" : "GripCapture",
+  "createdAt" : "2026-11-20T05:52:03Z",
+  "fingers" : [
+    {
+      "finger" : "Thumb",
+      "heightMM" : 34.8,
+      "notes" : [
+
+      ],
+      "source" : "measured",
+      "tiltDeg" : 75.6
+    },
+    {
+      "finger" : "Index",
+      "heightMM" : 24.9,
+      "notes" : [
+
+      ],
+      "source" : "measured",
+      "tiltDeg" : 14.1
+    },
+    {
+      "finger" : "Middle",
+      "heightMM" : 17.8,
+      "notes" : [
+
+      ],
+      "source" : "measured",
+      "tiltDeg" : 19.4
+    }
+  ],
+  "frameCount" : 30,
+  "joints" : [
+    {
+      "acrossMM" : -99.5,
+      "alongMM" : 74.9,
+      "confidence" : 0.4,
+      "name" : "wrist",
+      "seenFraction" : 1,
+      "spreadMM" : 1.3
+    },
+    {
+      "acrossMM" : -72.2,
+      "alongMM" : 59.4,
+      "confidence" : 0.419,
+      "name" : "thumbCMC",
+      "seenFraction" : 1,
+      "spreadMM" : 0.9
+    },
+    {
+      "acrossMM" : -34.4,
+      "alongMM" : 47.1,
+      "confidence" : 0.762,
+      "name" : "thumbMP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.6
+    },
+    {
+      "acrossMM" : -7.6,
+      "alongMM" : 38.8,
+      "confidence" : 0.856,
+      "name" : "thumbIP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.3
+    },
+    {
+      "acrossMM" : 16.2,
+      "alongMM" : 32.7,
+      "confidence" : 0.91,
+      "name" : "thumbTip",
+      "seenFraction" : 1,
+      "spreadMM" : 0.5
+    },
+    {
+      "acrossMM" : -23,
+      "alongMM" : 75.4,
+      "confidence" : 0.67,
+      "name" : "indexMCP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.9
+    },
+    {
+      "acrossMM" : -2.5,
+      "alongMM" : 50.1,
+      "confidence" : 0.654,
+      "name" : "indexPIP",
+      "seenFraction" : 1,
+      "spreadMM" : 1
+    },
+    {
+      "acrossMM" : 5.4,
+      "alongMM" : 35.4,
+      "confidence" : 0.8240000000000001,
+      "name" : "indexDIP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.5
+    },
+    {
+      "acrossMM" : 9.4,
+      "alongMM" : 19.1,
+      "confidence" : 0.872,
+      "name" : "indexTip",
+      "seenFraction" : 1,
+      "spreadMM" : 0.6
+    },
+    {
+      "acrossMM" : -32.3,
+      "alongMM" : 68.5,
+      "confidence" : 0.546,
+      "name" : "middleMCP",
+      "seenFraction" : 1,
+      "spreadMM" : 1
+    },
+    {
+      "acrossMM" : -13.5,
+      "alongMM" : 44.8,
+      "confidence" : 0.6779999999999999,
+      "name" : "middlePIP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.5
+    },
+    {
+      "acrossMM" : -8.9,
+      "alongMM" : 27.8,
+      "confidence" : 0.752,
+      "name" : "middleDIP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.4
+    },
+    {
+      "acrossMM" : -14.3,
+      "alongMM" : 12.4,
+      "confidence" : 0.84,
+      "name" : "middleTip",
+      "seenFraction" : 1,
+      "spreadMM" : 0.6
+    },
+    {
+      "acrossMM" : -42.1,
+      "alongMM" : 61.3,
+      "confidence" : 0.527,
+      "name" : "ringMCP",
+      "seenFraction" : 1,
+      "spreadMM" : 1.1
+    },
+    {
+      "acrossMM" : -28.6,
+      "alongMM" : 40.1,
+      "confidence" : 0.652,
+      "name" : "ringPIP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.5
+    },
+    {
+      "acrossMM" : -29.1,
+      "alongMM" : 24.1,
+      "confidence" : 0.71,
+      "name" : "ringDIP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.8
+    },
+    {
+      "acrossMM" : -40.5,
+      "alongMM" : 23.4,
+      "confidence" : 0.628,
+      "name" : "ringTip",
+      "seenFraction" : 1,
+      "spreadMM" : 1.3
+    },
+    {
+      "acrossMM" : -53.6,
+      "alongMM" : 52.1,
+      "confidence" : 0.514,
+      "name" : "littleMCP",
+      "seenFraction" : 1,
+      "spreadMM" : 1
+    },
+    {
+      "acrossMM" : -45.5,
+      "alongMM" : 35.4,
+      "confidence" : 0.733,
+      "name" : "littlePIP",
+      "seenFraction" : 1,
+      "spreadMM" : 0.8
+    },
+    {
+      "acrossMM" : -45.1,
+      "alongMM" : 22.5,
+      "confidence" : 0.75,
+      "name" : "littleDIP",
+      "seenFraction" : 1,
+      "spreadMM" : 1.1
+    },
+    {
+      "acrossMM" : -52.9,
+      "alongMM" : 17.4,
+      "confidence" : 0.805,
+      "name" : "littleTip",
+      "seenFraction" : 1,
+      "spreadMM" : 1
+    }
+  ],
+  "object" : {
+    "lengthMM" : 140,
+    "type" : "pen"
+  },
+  "schema" : "grip-capture\/v1"
+}
