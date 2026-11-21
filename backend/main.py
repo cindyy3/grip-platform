@@ -283,6 +283,7 @@ def preview_grip(grip_id: str, settings: dict = Body(...)):
         "gripLengthMM": round(fitted.length, 1),
         "startFromTipMM": round(grip_start_from_tip(params), 1) + 0.0,
         "stlURL": f"/previews/{key}.stl" if not problems else None,
+        "fitted": fitted_shape(settings),
         "cached": cached,
     }
 

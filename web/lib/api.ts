@@ -70,6 +70,29 @@ async function getJSON<T>(path: string): Promise<T> {
   return res.json();
 }
 
+export type PreviewResult = {
+  problems: string[];
+  gripLengthMM: number;
+  startFromTipMM: number;
+  stlURL: string | null;      // null when the design fails the checks
+  fitted: FittedShape;
+  cached: boolean;
+};
+
+/** Check + build adjusted settings without saving them (backend caches by settings). */
+export async function previewGrip(id: string, settings: GripSettings): Promise<PreviewResult> {
+  const res = await fetch(`${API_URL}/grips/${id}/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(settings),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
 export const fetchGrips = () => getJSON<{ grips: GripListItem[] }>("/grips").then((r) => r.grips);
 export const fetchGrip = (id: string) => getJSON<GripDetail>(`/grips/${id}`);
 export const fileURL = (path: string) => `${API_URL}${path}`;

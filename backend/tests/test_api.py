@@ -164,6 +164,7 @@ def test_preview_builds_and_caches(client, capture, tmp_path):
     assert trimesh.load(f).extents[0] == pytest.approx(22, abs=0.2)
     again = client.post(f"/grips/{gid}/preview", json=settings).json()
     assert again["cached"] and again["stlURL"] == first["stlURL"]
+    assert first["fitted"]["outerDiameter"] == 22
 
 
 def test_preview_reports_problems_without_building(client, capture):
@@ -206,4 +207,15 @@ def test_approve_refuses_bad_design(client, capture):
 
 def test_dashboard_origin_allowed(client):
     r = client.get("/grips", headers={"Origin": "http://localhost:3000"})
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_dashboard_can_post_previews(client):
+    # browsers ask permission (a "preflight") before POSTing JSON to another port
+    r = client.options("/grips/20261120-000000-abcdef/preview", headers={
+        "Origin": "http://localhost:3000",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type",
+    })
+    assert r.status_code == 200
     assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
