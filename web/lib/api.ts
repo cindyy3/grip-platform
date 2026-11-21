@@ -93,6 +93,23 @@ export async function previewGrip(id: string, settings: GripSettings): Promise<P
   return res.json();
 }
 
+/** Save settings as the grip's approved design (the backend builds its STL).
+ * Fails with the problems listed if the design doesn't pass the checks. */
+export async function approveGrip(id: string, settings: GripSettings): Promise<{ stlURL: string }> {
+  const res = await fetch(`${API_URL}/grips/${id}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(settings),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    const detail = body?.detail;
+    throw new Error(Array.isArray(detail?.problems) ? detail.problems.join("; ")
+      : typeof detail === "string" ? detail : `${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
 export const fetchGrips = () => getJSON<{ grips: GripListItem[] }>("/grips").then((r) => r.grips);
 export const fetchGrip = (id: string) => getJSON<GripDetail>(`/grips/${id}`);
 export const fileURL = (path: string) => `${API_URL}${path}`;

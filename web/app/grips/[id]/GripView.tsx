@@ -1,7 +1,7 @@
 "use client";
 
-// One grip's page: 3D view, adjustment sliders with live preview, and notes.
-// (page.tsx reads the id from the URL.)
+// One grip's page: 3D view, adjustment sliders with live preview, approve and
+// download, and notes. (page.tsx reads the id from the URL.)
 //
 // The sliders edit a copy of the settings (the "draft"). About half a second
 // after the last change, the draft goes to the backend's /preview endpoint,
@@ -11,7 +11,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
-  FINGERS, fetchGrip, fileURL, previewGrip,
+  FINGERS, approveGrip, fetchGrip, fileURL, previewGrip,
   type FittedShape, type GripDetail, type GripSettings, type PreviewResult,
 } from "@/lib/api";
 import { MethodChip, formatDate } from "../../components";
@@ -38,6 +38,8 @@ export default function GripView({ id }: { id: string }) {
   // last preview that actually built, so the viewer keeps showing something
   // while a design with problems is on the sliders
   const [lastGood, setLastGood] = useState<{ stlURL: string; fitted: FittedShape } | null>(null);
+  const [approving, setApproving] = useState(false);
+  const [approveMessage, setApproveMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Load the grip. Sliders start from the approved design if there is one.
   useEffect(() => {
@@ -81,19 +83,51 @@ export default function GripView({ id }: { id: string }) {
   const onChange = (next: GripSettings) => {
     setDraft(next);
     setPending(start != null && !same(next, start));   // back to the start = nothing to preview
+    setApproveMessage(null);
   };
+
+  // Approve the current slider values. Re-approving replaces the earlier approved design;
+  // the original measured design is never changed.
+  const onApprove = async () => {
+    if (!draft) return;
+    setApproving(true);
+    setApproveMessage(null);
+    try {
+      await approveGrip(id, draft);
+      const g = await fetchGrip(id);
+      setGrip(g);
+      setDraft(clone(g.approvedSettings ?? g.settings));
+      setPreview(null);
+      setLastGood(null);
+      setApproveMessage({ ok: true, text: "Approved. The approved STL is ready to download and print." });
+    } catch (e) {
+      setApproveMessage({ ok: false, text: `Couldn't approve: ${(e as Error).message}` });
+    } finally {
+      setApproving(false);
+    }
+  };
+
+  // Approving again overwrites <id>.approved.stl, so add the approval time to the
+  // link; otherwise the browser (and the 3D viewer) would keep showing the old file.
+  const approvedVersion = typeof grip?.approvedSettings?._approved_at === "string"
+    ? `?v=${encodeURIComponent(grip.approvedSettings._approved_at)}` : "";
 
   // What the viewer shows: the saved design until something is changed, then the latest preview.
   const shown = useMemo(() => {
     if (!grip) return null;
     const saved = grip.approvedStlURL
-      ? { stlURL: grip.approvedStlURL, fitted: grip.approvedFitted ?? grip.fitted }
+      ? { stlURL: grip.approvedStlURL + approvedVersion, fitted: grip.approvedFitted ?? grip.fitted }
       : grip.stlURL ? { stlURL: grip.stlURL, fitted: grip.fitted } : null;
     if (!edited) return saved;
     return lastGood ?? saved;
-  }, [grip, edited, lastGood]);
+  }, [grip, edited, lastGood, approvedVersion]);
 
   const problems = edited ? (preview?.problems ?? []) : (grip?.summary?.problems ?? []);
+
+  // Approve is allowed once the preview has caught up and the design passes the checks.
+  // Unchanged + already approved = nothing new to approve.
+  const canApprove = !approving && !pending && problems.length === 0 && !previewError
+    && (edited ? preview?.stlURL != null : !grip?.approvedSettings);
 
   return (
     <main className="mx-auto w-full max-w-6xl px-6 py-10">
@@ -152,9 +186,36 @@ export default function GripView({ id }: { id: string }) {
                 </button>
               </div>
               <AdjustPanel draft={draft} original={grip.settings} onChange={onChange} />
-              <p className="mt-6 text-xs text-neutral-400">
-                ● marks values changed from what was measured. Approving comes in the next step.
-              </p>
+              <p className="mt-4 text-xs text-neutral-400">● marks values changed from what was measured.</p>
+
+              <div className="mt-6 space-y-3 border-t pt-4">
+                <button onClick={onApprove} disabled={!canApprove}
+                        className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
+                  {approving ? "Approving…"
+                    : !edited && grip.approvedSettings ? "Approved ✓"
+                    : grip.approvedSettings ? "Approve changes" : "Approve design"}
+                </button>
+                {!canApprove && !approving && (pending || problems.length > 0) && (
+                  <p className="text-xs text-neutral-500">
+                    {pending ? "Waiting for the preview…" : "Fix the problems above before approving."}
+                  </p>
+                )}
+                {approveMessage && (
+                  <p className={`text-xs ${approveMessage.ok ? "text-emerald-600" : "text-red-600"}`}>{approveMessage.text}</p>
+                )}
+                <div className="flex flex-col gap-1.5 text-sm">
+                  {grip.approvedStlURL && (
+                    <a href={fileURL(grip.approvedStlURL) + approvedVersion} className="font-medium text-emerald-700 hover:underline dark:text-emerald-400">
+                      ↓ Download approved STL
+                    </a>
+                  )}
+                  {grip.stlURL && (
+                    <a href={fileURL(grip.stlURL)} className="text-neutral-500 hover:underline">
+                      ↓ Download original (as measured)
+                    </a>
+                  )}
+                </div>
+              </div>
             </aside>
           </div>
         </>

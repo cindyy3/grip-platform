@@ -219,3 +219,14 @@ def test_dashboard_can_post_previews(client):
     })
     assert r.status_code == 200
     assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_approving_again_replaces_the_approved_design(client, capture):
+    gid = client.post("/captures", json=capture).json()["id"]
+    settings = client.get(f"/grips/{gid}").json()["settings"]
+    for depth in (3.0, 3.5):
+        settings["grooves"][0]["depth"] = depth
+        assert client.post(f"/grips/{gid}/approve", json=settings).status_code == 200
+    detail = client.get(f"/grips/{gid}").json()
+    assert detail["approvedSettings"]["grooves"][0]["depth"] == 3.5
+    assert detail["approvedFitted"]["grooves"][0]["depth"] == 3.5
