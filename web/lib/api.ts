@@ -36,6 +36,16 @@ export type GripSettings = {
   [key: string]: unknown;
 };
 
+/** Where things are on the built grip (the STL's coordinates: Z=0 at the grip's
+ * bottom, along the pen, in mm). From the backend's fitted_shape(). */
+export type FittedShape = {
+  lengthMM: number;
+  outerDiameter: number;
+  topDiameter: number;
+  penDiameter: number;
+  grooves: { height: number; angle: number; depth: number; width: number; length: number; tilt: number }[];
+};
+
 export type GripDetail = {
   id: string;
   createdAt: string;
@@ -47,7 +57,9 @@ export type GripDetail = {
     gripLengthMM: number;
   } | null;
   settings: GripSettings;
+  fitted: FittedShape;
   approvedSettings: GripSettings | null;
+  approvedFitted: FittedShape | null;
   stlURL: string | null;
   approvedStlURL: string | null;
 };

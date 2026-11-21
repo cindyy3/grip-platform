@@ -224,14 +224,32 @@ def get_grip(grip_id: str):
     """One grip: its settings (the sliders start from these), notes, and files."""
     grips_dir = _grip_dir_for(grip_id)
     approved = _read_json(grips_dir / f"{grip_id}.approved.json")
+    settings = _read_json(grips_dir / f"{grip_id}.json")
     return {
         "id": grip_id,
         "createdAt": _created_at(grip_id),
         "summary": _read_json(grips_dir / f"{grip_id}.summary.json"),
-        "settings": _read_json(grips_dir / f"{grip_id}.json"),
+        "settings": settings,
+        "fitted": fitted_shape(settings),
+        "approvedFitted": fitted_shape(approved) if approved else None,
         "approvedSettings": approved,
         "stlURL": f"/grips/{grip_id}.stl" if (grips_dir / f"{grip_id}.stl").exists() else None,
         "approvedStlURL": f"/grips/{grip_id}.approved.stl" if approved else None,
+    }
+
+
+def fitted_shape(settings: dict) -> dict:
+    """Where things end up on the built grip (the STL's own coordinates: Z=0 at
+    the grip's bottom, along the pen). The viewer uses this to place the groove
+    markers on the 3D model."""
+    fitted = fit_length(params_from_dict(settings))
+    return {
+        "lengthMM": round(fitted.length, 2),
+        "outerDiameter": fitted.outer_diameter,
+        "topDiameter": fitted.top_diameter or fitted.outer_diameter,
+        "penDiameter": fitted.pen_diameter,
+        "grooves": [{"height": round(g.height, 2), "angle": g.angle, "depth": g.depth,
+                     "width": g.width, "length": g.length, "tilt": g.tilt} for g in fitted.grooves],
     }
 
 

@@ -1,12 +1,19 @@
 "use client";
 
-// One grip's page content. Step 2 shows its measurements and notes; the 3D
-// viewer and sliders come next. (page.tsx reads the id from the URL.)
+// One grip's page content: 3D view, measurements and notes. Adjustment
+// sliders come next. (page.tsx reads the id from the URL.)
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { FINGERS, fetchGrip, fileURL, type GripDetail } from "@/lib/api";
 import { MethodChip, formatDate } from "../../components";
+
+// The 3D viewer only runs in the browser (it needs WebGL), so skip it on the server.
+const GripViewer = dynamic(() => import("./GripViewer"), {
+  ssr: false,
+  loading: () => <div className="h-[420px] w-full animate-pulse rounded-xl border bg-neutral-100 dark:bg-neutral-900" />,
+});
 
 export default function GripView({ id }: { id: string }) {
   const [grip, setGrip] = useState<GripDetail | null>(null);
@@ -37,6 +44,21 @@ export default function GripView({ id }: { id: string }) {
               {FINGERS.map((f) => <MethodChip key={f} finger={f} method={grip.summary!.methods[f]} />)}
             </div>
           )}
+
+          <div className="mt-6">
+            {grip.stlURL ? (
+              <>
+                <GripViewer stlURL={fileURL(grip.stlURL)} shape={grip.fitted} methods={grip.summary?.methods} />
+                <p className="mt-2 text-xs text-neutral-500">
+                  Drag to rotate, scroll to zoom. Dots mark each finger groove: green = measured in 3D,
+                  blue = 2D, orange = estimated. The dark see-through rod is the pen.
+                  {` ${grip.fitted.lengthMM.toFixed(0)} mm long, ${grip.fitted.outerDiameter} mm thick.`}
+                </p>
+              </>
+            ) : (
+              <p className="text-sm text-red-600">No 3D model: this design failed the generator&apos;s checks.</p>
+            )}
+          </div>
 
           <h2 className="mt-8 font-medium">Grooves</h2>
           <table className="mt-2 w-full text-sm">
@@ -70,7 +92,7 @@ export default function GripView({ id }: { id: string }) {
               Download STL
             </a>
           )}
-          <p className="mt-8 text-sm text-neutral-400">3D viewer and adjustment sliders come in the next steps.</p>
+          <p className="mt-8 text-sm text-neutral-400">Adjustment sliders come in the next step.</p>
         </>
       )}
     </main>

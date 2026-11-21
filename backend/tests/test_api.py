@@ -139,6 +139,11 @@ def test_grip_detail_has_settings_for_the_sliders(client, capture):
     assert body["summary"]["methods"]["Index"] == "estimated"
     assert body["approvedSettings"] is None
     assert body["stlURL"] == f"/grips/{gid}.stl"
+    # fitted shape: grooves in the STL's coordinates, all within the grip
+    fitted = body["fitted"]
+    assert fitted["lengthMM"] == pytest.approx(body["summary"]["gripLengthMM"], abs=0.1)
+    assert all(0 <= g["height"] <= fitted["lengthMM"] for g in fitted["grooves"])
+    assert body["approvedFitted"] is None
 
 
 def test_unknown_or_bad_grip_ids(client):
