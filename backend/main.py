@@ -19,14 +19,17 @@ development at home; a hosted version would need logins and https.
 
 from datetime import datetime, timezone
 from pathlib import Path
+import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import uuid
 
 from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 # The generator code lives in ../generator (not an installed package), so make it importable.
@@ -35,11 +38,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "generator"))
 from capture_to_grip import (  # noqa: E402
     FINGER_ORDER, capture_to_params, grip_start_from_tip, to_settings_dict, validate_capture,
 )
-from grip_generator import check, fit_length, generate  # noqa: E402
+from grip_generator import check, fit_length, generate, params_from_dict, params_to_dict  # noqa: E402
 from sweep3d import SCHEMA as SWEEP_SCHEMA  # noqa: E402
 from sweep_measure import sweep_to_capture  # noqa: E402
 
 app = FastAPI(title="Grip backend")
+
+# Let the web dashboard (Next.js dev server on port 3000) call this API from the browser.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def data_dir() -> Path:
@@ -77,7 +88,7 @@ def upload_capture(capture: dict = Body(...),
         params, notes = capture_to_params(capture, pen_diameter)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=f"{e} (saved as capture {capture_id})")
-    return build_grip(capture_id, capture, params, notes)
+    return build_grip(capture_id, capture, params, notes, kind="capture")
 
 
 @app.post("/sweeps")
@@ -100,10 +111,10 @@ def upload_sweep(sweep: dict = Body(...),
         params, notes = capture_to_params(capture, pen_diameter)
     except (ValueError, KeyError, IndexError) as e:
         raise HTTPException(status_code=422, detail=f"{e} (saved as sweep {sweep_id})")
-    return build_grip(sweep_id, capture, params, sweep_notes + notes)
+    return build_grip(sweep_id, capture, params, sweep_notes + notes, kind="sweep")
 
 
-def build_grip(capture_id: str, capture: dict, params, notes: list[str]) -> dict:
+def build_grip(capture_id: str, capture: dict, params, notes: list[str], kind: str) -> dict:
     """Shared by /captures and /sweeps: save settings, build the STL, summarize."""
     grips_dir = data_dir() / "grips"
     grips_dir.mkdir(parents=True, exist_ok=True)
@@ -119,8 +130,9 @@ def build_grip(capture_id: str, capture: dict, params, notes: list[str]) -> dict
     fingers = {f["finger"]: f for f in capture["fingers"]}
     estimated = [n for n in FINGER_ORDER
                  if fingers[n]["source"] != "measured" or any(n + ": estimated" in x for x in notes)]
-    return {
+    summary = {
         "id": capture_id,
+        "kind": kind,
         # how each finger was measured: "3d", "2d" or "estimated"
         "methods": {n: ("estimated" if n in estimated else fingers[n].get("method", "2d"))
                     for n in FINGER_ORDER},
@@ -132,6 +144,9 @@ def build_grip(capture_id: str, capture: dict, params, notes: list[str]) -> dict
         "startFromTipMM": round(grip_start_from_tip(params), 1) + 0.0,
         "stlURL": f"/grips/{capture_id}.stl" if not problems else None,
     }
+    # Saved so the dashboard can list grips without recomputing anything.
+    (grips_dir / f"{capture_id}.summary.json").write_text(json.dumps(summary, indent=2))
+    return summary
 
 
 @app.get("/captures")
@@ -142,15 +157,143 @@ def list_captures(limit: int = 20):
     return {"captures": ids[:limit]}
 
 
-@app.get("/grips/{capture_id}.stl")
-def download_stl(capture_id: str):
-    # Only allow ids we generate (letters, digits, dashes) so nobody can ask for ../../secret
-    if not all(c.isalnum() or c == "-" for c in capture_id):
+# Ids look like 20261120-235204-ecff9d. Checking the exact shape means a request
+# can never name some other file (like ../../secret).
+GRIP_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+PREVIEW_KEY = re.compile(r"^[0-9a-f]{16}$")
+
+
+@app.get("/grips/{name}.stl")
+def download_stl(name: str):
+    """The original grip (<id>.stl) or the approved one (<id>.approved.stl)."""
+    grip_id = name.removesuffix(".approved")
+    if not GRIP_ID.match(grip_id):
         raise HTTPException(status_code=400, detail="bad id")
-    path = data_dir() / "grips" / f"{capture_id}.stl"
+    path = data_dir() / "grips" / f"{name}.stl"
     if not path.exists():
         raise HTTPException(status_code=404, detail="no STL for that id")
-    return FileResponse(path, media_type="model/stl", filename=f"grip-{capture_id}.stl")
+    return FileResponse(path, media_type="model/stl", filename=f"grip-{name}.stl")
+
+
+# ---------- Dashboard ----------
+# The web dashboard (web/) lists grips, shows them in 3D, and lets a therapist
+# adjust a design, preview it, and approve it. Approved designs are saved next
+# to the original (<id>.approved.json / .stl); the original is never changed.
+
+def _grip_dir_for(grip_id: str) -> Path:
+    if not GRIP_ID.match(grip_id):
+        raise HTTPException(status_code=400, detail="bad id")
+    grips_dir = data_dir() / "grips"
+    if not (grips_dir / f"{grip_id}.json").exists():
+        raise HTTPException(status_code=404, detail="no grip with that id")
+    return grips_dir
+
+
+def _created_at(grip_id: str) -> str:
+    return datetime.strptime(grip_id[:15], "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc).isoformat()
+
+
+def _read_json(path: Path) -> dict | None:
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+@app.get("/grips")
+def list_grips():
+    """All grips, newest first, with what the dashboard's list needs."""
+    grips_dir = data_dir() / "grips"
+    items = []
+    if grips_dir.exists():
+        ids = sorted((p.stem for p in grips_dir.glob("*.json") if GRIP_ID.match(p.stem)), reverse=True)
+        for grip_id in ids:
+            summary = _read_json(grips_dir / f"{grip_id}.summary.json") or {}
+            items.append({
+                "id": grip_id,
+                "kind": summary.get("kind", "capture"),
+                "createdAt": _created_at(grip_id),
+                "methods": summary.get("methods"),
+                "gripLengthMM": summary.get("gripLengthMM"),
+                "problems": summary.get("problems", []),
+                "approved": (grips_dir / f"{grip_id}.approved.json").exists(),
+                "stlURL": f"/grips/{grip_id}.stl" if (grips_dir / f"{grip_id}.stl").exists() else None,
+            })
+    return {"grips": items}
+
+
+@app.get("/grips/{grip_id}")
+def get_grip(grip_id: str):
+    """One grip: its settings (the sliders start from these), notes, and files."""
+    grips_dir = _grip_dir_for(grip_id)
+    approved = _read_json(grips_dir / f"{grip_id}.approved.json")
+    return {
+        "id": grip_id,
+        "createdAt": _created_at(grip_id),
+        "summary": _read_json(grips_dir / f"{grip_id}.summary.json"),
+        "settings": _read_json(grips_dir / f"{grip_id}.json"),
+        "approvedSettings": approved,
+        "stlURL": f"/grips/{grip_id}.stl" if (grips_dir / f"{grip_id}.stl").exists() else None,
+        "approvedStlURL": f"/grips/{grip_id}.approved.stl" if approved else None,
+    }
+
+
+def _params_or_422(settings: dict):
+    try:
+        return params_from_dict(settings)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=422, detail=f"bad settings: {e}")
+
+
+@app.post("/grips/{grip_id}/preview")
+def preview_grip(grip_id: str, settings: dict = Body(...)):
+    """Check and build adjusted settings without saving them as the grip's design.
+
+    Previews are cached by a hash of the settings: dragging a slider back to a
+    value you already tried returns instantly instead of rebuilding the STL.
+    """
+    _grip_dir_for(grip_id)
+    params = _params_or_422(settings)
+    fitted = fit_length(params)
+    problems = check(fitted)
+    key = hashlib.sha1(json.dumps(params_to_dict(params), sort_keys=True).encode()).hexdigest()[:16]
+    previews = data_dir() / "previews"
+    previews.mkdir(parents=True, exist_ok=True)
+    stl = previews / f"{key}.stl"
+    cached = stl.exists()
+    if not problems and not cached:
+        generate(params, str(stl))
+    return {
+        "problems": problems,
+        "gripLengthMM": round(fitted.length, 1),
+        "startFromTipMM": round(grip_start_from_tip(params), 1) + 0.0,
+        "stlURL": f"/previews/{key}.stl" if not problems else None,
+        "cached": cached,
+    }
+
+
+@app.get("/previews/{key}.stl")
+def download_preview(key: str):
+    if not PREVIEW_KEY.match(key):
+        raise HTTPException(status_code=400, detail="bad preview key")
+    path = data_dir() / "previews" / f"{key}.stl"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="no such preview")
+    return FileResponse(path, media_type="model/stl", filename=f"preview-{key}.stl")
+
+
+@app.post("/grips/{grip_id}/approve")
+def approve_grip(grip_id: str, settings: dict = Body(...)):
+    """Save adjusted settings as the approved design and build its STL.
+    Refuses designs that fail the generator's checks."""
+    grips_dir = _grip_dir_for(grip_id)
+    params = _params_or_422(settings)
+    problems = check(fit_length(params))
+    if problems:
+        raise HTTPException(status_code=422, detail={"problems": problems})
+    approved = params_to_dict(params)
+    approved["_approved_at"] = datetime.now(timezone.utc).isoformat()
+    approved["_based_on"] = grip_id
+    (grips_dir / f"{grip_id}.approved.json").write_text(json.dumps(approved, indent=2))
+    generate(params, str(grips_dir / f"{grip_id}.approved.stl"))
+    return {"stlURL": f"/grips/{grip_id}.approved.stl"}
 
 
 # ---------- Running it ----------

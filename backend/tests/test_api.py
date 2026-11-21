@@ -78,7 +78,8 @@ def test_off_pen_finger_reported_as_estimated(client, capture):
 
 def test_stl_download_rejects_bad_ids(client):
     assert client.get("/grips/..%2Fsecret.stl").status_code in (400, 404)
-    assert client.get("/grips/nope.stl").status_code == 404
+    assert client.get("/grips/nope.stl").status_code in (400, 404)
+    assert client.get("/grips/20261120-000000-abcdef.stl").status_code == 404
 
 
 # ---------- 3D sweeps ----------
@@ -114,3 +115,90 @@ def test_sweep_without_pen_taps_is_rejected_but_saved(client, tmp_path):
 def test_quick_capture_reports_2d_methods(client, capture):
     body = client.post("/captures", json=capture).json()
     assert body["methods"] == {"Thumb": "2d", "Index": "estimated", "Middle": "2d"}
+
+
+# ---------- Dashboard ----------
+
+def test_grips_list_shows_uploads_newest_first(client, capture):
+    first = client.post("/captures", json=capture).json()["id"]
+    second = client.post("/sweeps", json=_sim_sweep()).json()["id"]
+    grips = client.get("/grips").json()["grips"]
+    assert [g["id"] for g in grips[:2]] == sorted([first, second], reverse=True)
+    by_id = {g["id"]: g for g in grips}
+    assert by_id[second]["kind"] == "sweep"
+    assert by_id[second]["methods"] == {"Thumb": "3d", "Index": "3d", "Middle": "3d"}
+    assert by_id[first]["kind"] == "capture"
+    assert not by_id[first]["approved"]
+    assert by_id[first]["createdAt"].startswith("20")
+
+
+def test_grip_detail_has_settings_for_the_sliders(client, capture):
+    gid = client.post("/captures", json=capture).json()["id"]
+    body = client.get(f"/grips/{gid}").json()
+    assert len(body["settings"]["grooves"]) == 3
+    assert body["summary"]["methods"]["Index"] == "estimated"
+    assert body["approvedSettings"] is None
+    assert body["stlURL"] == f"/grips/{gid}.stl"
+
+
+def test_unknown_or_bad_grip_ids(client):
+    assert client.get("/grips/20261120-000000-abcdef").status_code == 404
+    assert client.get("/grips/not-an-id").status_code == 400
+
+
+def test_preview_builds_and_caches(client, capture, tmp_path):
+    gid = client.post("/captures", json=capture).json()["id"]
+    settings = client.get(f"/grips/{gid}").json()["settings"]
+    settings["outer_diameter"] = 22
+    first = client.post(f"/grips/{gid}/preview", json=settings).json()
+    assert first["problems"] == [] and first["stlURL"] and not first["cached"]
+    stl = client.get(first["stlURL"])
+    assert stl.status_code == 200
+    f = tmp_path / "p.stl"
+    f.write_bytes(stl.content)
+    assert trimesh.load(f).extents[0] == pytest.approx(22, abs=0.2)
+    again = client.post(f"/grips/{gid}/preview", json=settings).json()
+    assert again["cached"] and again["stlURL"] == first["stlURL"]
+
+
+def test_preview_reports_problems_without_building(client, capture):
+    gid = client.post("/captures", json=capture).json()["id"]
+    settings = client.get(f"/grips/{gid}").json()["settings"]
+    settings["outer_diameter"] = 12          # walls too thin
+    body = client.post(f"/grips/{gid}/preview", json=settings).json()
+    assert body["problems"] and body["stlURL"] is None
+
+
+def test_preview_rejects_unknown_settings(client, capture):
+    gid = client.post("/captures", json=capture).json()["id"]
+    r = client.post(f"/grips/{gid}/preview", json={"pen_diamter": 8})
+    assert r.status_code == 422
+    assert "pen_diamter" in r.json()["detail"]
+
+
+def test_approve_saves_design_and_keeps_original(client, capture, tmp_path):
+    gid = client.post("/captures", json=capture).json()["id"]
+    original = client.get(f"/grips/{gid}").json()["settings"]
+    settings = copy.deepcopy(original)
+    settings["grooves"][0]["depth"] = 3.0
+    r = client.post(f"/grips/{gid}/approve", json=settings)
+    assert r.status_code == 200
+    assert client.get(r.json()["stlURL"]).status_code == 200
+    detail = client.get(f"/grips/{gid}").json()
+    assert detail["approvedSettings"]["grooves"][0]["depth"] == 3.0
+    assert detail["settings"]["grooves"][0]["depth"] == original["grooves"][0]["depth"]
+    assert {g["id"]: g for g in client.get("/grips").json()["grips"]}[gid]["approved"]
+
+
+def test_approve_refuses_bad_design(client, capture):
+    gid = client.post("/captures", json=capture).json()["id"]
+    settings = client.get(f"/grips/{gid}").json()["settings"]
+    settings["outer_diameter"] = 12
+    r = client.post(f"/grips/{gid}/approve", json=settings)
+    assert r.status_code == 422
+    assert r.json()["detail"]["problems"]
+
+
+def test_dashboard_origin_allowed(client):
+    r = client.get("/grips", headers={"Origin": "http://localhost:3000"})
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
