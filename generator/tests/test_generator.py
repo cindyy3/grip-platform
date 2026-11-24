@@ -1,5 +1,6 @@
 """Tests for the grip generator. Run from the repo root:  pytest"""
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -162,3 +163,54 @@ def test_open_bottom_groove_builds_clean_mesh(tmp_path):
     mesh = build_mesh(p, tmp_path)
     assert mesh.is_watertight
     assert len(mesh.split(only_watertight=False)) == 1
+
+
+# ---------- Turning a groove off ----------
+
+def test_disabled_groove_is_ignored_by_fit_and_check():
+    on = GripParams(grooves=[Groove(height=15, angle=0), Groove(height=40, angle=120)])
+    off = GripParams(grooves=[Groove(height=15, angle=0),
+                              Groove(height=40, angle=120, enabled=False, depth=50)])
+    # the far, impossibly deep groove no longer stretches the grip or fails checks
+    assert fit_length(off).length < fit_length(on).length
+    assert check(fit_length(off)) == []
+    # finger order is preserved
+    assert len(fit_length(off).grooves) == 2
+
+
+def test_disabled_groove_is_not_carved(tmp_path):
+    p = GripParams(grooves=[Groove(height=15, angle=0, depth=4)])
+    q = GripParams(grooves=[Groove(height=15, angle=0, depth=4, enabled=False)],
+                   length=fit_length(p).length)
+    carved = build_mesh(p, tmp_path, "a.stl")
+    plain = build_mesh(q, tmp_path, "b.stl")
+    assert plain.is_watertight
+    assert plain.volume > carved.volume + 100
+
+
+def test_all_grooves_off_gives_plain_grip(tmp_path):
+    p = GripParams(grooves=[Groove(height=15, angle=0, enabled=False)])
+    assert fit_length(p).length == 45
+    assert build_mesh(p, tmp_path).is_watertight
+
+
+def test_enabled_round_trips_through_json():
+    p = GripParams(grooves=[Groove(height=15, angle=0, enabled=False)])
+    assert params_from_dict(params_to_dict(p)).grooves[0].enabled is False
+
+
+# ---------- Pen nose cone ----------
+
+def test_grip_starts_above_nose_cone_and_keeps_spacing():
+    p = GripParams(pen_taper_length=14, grooves=[Groove(height=20, angle=0), Groove(height=8, angle=120)])
+    f = fit_length(p)
+    # lowest finger (8) is moved to 3 mm above the cone (17); the other keeps its 12 mm gap
+    assert f.grooves[1].height == pytest.approx(p.min_groove_on_grip)
+    assert f.grooves[0].height - f.grooves[1].height == pytest.approx(12)
+    assert check(f) == []
+
+
+def test_fingers_well_above_nose_cone_are_not_moved():
+    p = GripParams(pen_taper_length=14, grooves=[Groove(height=40, angle=0)])
+    a, b = fit_length(p), fit_length(replace(p, pen_taper_length=None))
+    assert (a.length, a.grooves) == (b.length, b.grooves)

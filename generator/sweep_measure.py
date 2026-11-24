@@ -76,6 +76,7 @@ class FingerResult:
     angle_deg: float | None = None   # only from 3D
     tilt_deg: float | None = None
     tilt_signed: bool = False        # True when the tilt's direction is known (3D)
+    height_known: bool = False       # estimated, but its height along the pen was measured in 3D
     notes: list[str] = field(default_factory=list)
 
 
@@ -149,13 +150,23 @@ def measure_3d(result: SweepResult, pen: Pen3D, scale: float = 1.0) -> dict[str,
         h, r = h * scale, r * scale
         lo, hi = PAD_RADIUS_RANGE_MM
         if not lo <= r <= hi:
-            continue    # pad isn't on the pen; let 2D or the default handle it
+            # Seen clearly, but the pad isn't on the pen (e.g. a thumb resting on the
+            # index finger). Its height is still real; its angle and tilt aren't.
+            where = "close to" if r < lo else "far from"
+            out[finger] = FingerResult(
+                finger, "estimated", height_mm=h, height_known=True,
+                notes=[f"measured in 3D, but its pad is {r:.0f} mm from the pen's center line "
+                       f"({where} the pen for a finger touching it, expected {lo:.0f}-{hi:.0f} mm), "
+                       "so it's probably resting on another finger rather than the pen. "
+                       "Using the default groove shape at its measured height; "
+                       "consider turning this groove off."])
+            continue
         raw_angles[finger] = a
         out[finger] = FingerResult(finger, "3d", height_mm=h, tilt_deg=t, tilt_signed=True,
                                    notes=[f"{r:.0f} mm from the pen's center line"])
 
     # Angles are relative: the generator puts the thumb at 0. If the thumb wasn't
-    # measured in 3D, line up the first 3D finger with its default angle instead.
+    # measured on the pen in 3D, line up the first 3D finger with its default angle instead.
     if raw_angles:
         anchor = "Thumb" if "Thumb" in raw_angles else next(iter(raw_angles))
         offset = DEFAULT_ANGLES[anchor] - raw_angles[anchor]
@@ -163,7 +174,7 @@ def measure_3d(result: SweepResult, pen: Pen3D, scale: float = 1.0) -> dict[str,
             out[finger].angle_deg = (a + offset) % 360
         if anchor != "Thumb":
             out[anchor].notes.append(f"angles lined up so the {anchor.lower()} is at its default "
-                                     f"{DEFAULT_ANGLES[anchor]:.0f} deg (thumb not measured in 3D)")
+                                     f"{DEFAULT_ANGLES[anchor]:.0f} deg (thumb not measured on the pen in 3D)")
     return out
 
 
@@ -214,7 +225,12 @@ class SweepMeasurement:
 
 
 def measure_sweep(sweep: dict) -> SweepMeasurement:
-    """Triangulate, locate the pen, and measure each gripping finger (3D > 2D > estimated)."""
+    """Triangulate, locate the pen, and measure each gripping finger.
+
+    Order of trust: 3D on the pen > 3D but off the pen (estimated at its measured
+    height) > 2D > estimated from defaults. A reliable 3D view beats 2D even when it
+    says the finger is off the pen, because one photo can't see depth and 2D would
+    happily measure a finger that's floating in front of the pen."""
     result = triangulate_sweep(sweep)
     pen = triangulate_pen(sweep)
 
@@ -237,7 +253,7 @@ def measure_sweep(sweep: dict) -> SweepMeasurement:
     two_d = measure_2d(sweep, entered or pen.length_mm)
     fingers = {}
     for finger in GRIP_FINGERS:
-        if finger in three_d:
+        if finger in three_d:          # on the pen, or reliably seen off it
             fingers[finger] = three_d[finger]
         elif finger in two_d:
             fingers[finger] = two_d[finger]
@@ -263,6 +279,8 @@ def sweep_to_capture(sweep: dict) -> tuple[dict, list[str]]:
             entry["angleDeg"] = round(f.angle_deg, 1)
         if f.tilt_signed:
             entry["tiltSigned"] = True
+        if f.height_known:
+            entry["heightKnown"] = True
         fingers.append(entry)
     pen_length = sweep["pen"].get("lengthMM") or m.pen.length_mm
     capture = {"schema": "grip-capture/v1", "createdAt": sweep.get("createdAt"),

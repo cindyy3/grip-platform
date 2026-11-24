@@ -24,13 +24,16 @@ export type Groove = {
   width: number;
   length: number;
   tilt: number;
+  enabled?: boolean;      // false = no groove for this finger (missing = on)
   _note?: string;
 };
 
 export type GripSettings = {
   pen_diameter: number;
+  interference: number;   // how much smaller the hole is than the pen (mm); TPU stretches onto it
   outer_diameter: number;
   top_diameter: number | null;
+  pen_taper_length?: number | null; // mm from the pen's point to where the barrel goes straight
   grooves: Groove[];
   _capture_notes?: string[];
   [key: string]: unknown;
@@ -40,10 +43,12 @@ export type GripSettings = {
  * bottom, along the pen, in mm). From the backend's fitted_shape(). */
 export type FittedShape = {
   lengthMM: number;
+  gripStartMM?: number;   // where the grip's bottom sits, mm from the pen's point
+  shiftedUpMM?: number;   // how far all grooves moved up to clear the pen's nose cone
   outerDiameter: number;
   topDiameter: number;
   penDiameter: number;
-  grooves: { height: number; angle: number; depth: number; width: number; length: number; tilt: number }[];
+  grooves: { height: number; angle: number; depth: number; width: number; length: number; tilt: number; enabled: boolean }[];
 };
 
 export type GripDetail = {

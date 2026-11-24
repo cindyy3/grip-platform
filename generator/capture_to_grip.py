@@ -32,7 +32,7 @@ import argparse
 import json
 import sys
 
-from grip_generator import GripParams, Groove, fit_length, check, generate, params_to_dict
+from grip_generator import GripParams, Groove, fit_length, check, generate, params_to_dict, placement
 
 SCHEMA = "grip-capture/v1"
 
@@ -84,8 +84,15 @@ def pad_off_axis_mm(capture: dict, finger: str) -> float | None:
     return abs(base + PAD_FRACTION * (tip - base))
 
 
-def capture_to_params(capture: dict, pen_diameter: float | None = None) -> tuple[GripParams, list[str]]:
-    """Returns (grip settings, list of notes about what was measured vs estimated)."""
+DEFAULT_TAPER_MM = 15.0   # typical pen nose cone; a guess until the therapist measures the pen
+
+
+def capture_to_params(capture: dict, pen_diameter: float | None = None,
+                      pen_taper: float | None = None) -> tuple[GripParams, list[str]]:
+    """Returns (grip settings, list of notes about what was measured vs estimated).
+
+    pen_taper: mm from the pen's point to where the barrel goes straight. The grip
+    starts above it; if not given, a typical value is guessed and noted."""
     defaults = GripParams()
     default_grooves = dict(zip(FINGER_ORDER, defaults.grooves))
     fingers = {f["finger"]: dict(f) for f in capture["fingers"]}
@@ -126,6 +133,12 @@ def capture_to_params(capture: dict, pen_diameter: float | None = None) -> tuple
             extra = f", angle {angle:.0f} deg" if "angleDeg" in f else ""
             notes.append(f"{name}: measured{method}, {f['heightMM']:.0f} mm from pen tip, "
                          f"tilt {tilt:.0f} deg{extra}")
+        elif f.get("heightKnown"):
+            # Seen clearly in 3D but not touching the pen: its height is real, the rest isn't.
+            grooves.append(replace(d, height=round(f["heightMM"], 1)))
+            reason = "; ".join(f.get("notes", [])) or "not on the pen"
+            notes.append(f"{name}: estimated (default shape, placed at its measured height, "
+                         f"{f['heightMM']:.0f} mm from pen tip). Reason: {reason}")
         else:
             grooves.append(replace(d, height=round(d.height + offset, 1)))
             reason = "; ".join(f.get("notes", [])) or "not measured"
@@ -143,24 +156,30 @@ def capture_to_params(capture: dict, pen_diameter: float | None = None) -> tuple
             notes.append(f"WARNING: measured fingers are {spread:.0f} mm apart along the pen "
                          f"(usually under {MAX_FINGER_SPREAD_MM:.0f}). Check the capture.")
 
-    # Heights are mm from the pen's writing tip, so the grip must not start below 0.
-    # A finger close to the tip gets a groove that opens out at the grip's bottom edge.
-    params = replace(params, min_bottom=0.0)
+    # Heights are mm from the pen's writing tip. The grip starts above the pen's
+    # nose cone (a straight hole is loose on the taper); fingers lower than that
+    # move up together. A finger near the grip's bottom gets an open notch.
+    if pen_taper is None:
+        pen_taper = DEFAULT_TAPER_MM
+        notes.append(f"Pen nose cone length not entered; guessed {pen_taper:.0f} mm. Measure from the "
+                     "point to where the barrel goes straight and set it in the dashboard.")
+    params = replace(params, min_bottom=0.0, pen_taper_length=pen_taper)
+    bottom, shift = placement(params)
+    if shift > 0.05:
+        notes.append(f"All grooves moved up {shift:.0f} mm so the grip sits on the straight part of the "
+                     f"pen, above its {pen_taper:.0f} mm nose cone (finger spacing kept).")
     fitted = fit_length(params)
-    if grip_start_from_tip(params) <= 1e-9:
+    if abs(bottom - pen_taper) < 1e-9:
         for name, g in zip(FINGER_ORDER, fitted.grooves):
-            if g.height < g.half_len:
-                notes.append(f"{name}: finger is close to the pen tip, so its groove is open at "
-                             f"the grip's bottom edge")
+            if g.enabled and g.height < g.half_len:
+                notes.append(f"{name}: finger is close to the bottom of the grip, so its groove is "
+                             f"open at the bottom edge")
     return params, notes
 
 
 def grip_start_from_tip(params: GripParams) -> float:
-    """How far from the pen's writing tip the bottom of the grip sits, mm.
-    Groove heights are measured from the pen tip; fit_length shifts them so the
-    grip starts at Z=0, and the shift tells us where the grip sits on the pen."""
-    fitted = fit_length(params)
-    return params.grooves[0].height - fitted.grooves[0].height
+    """How far from the pen's writing tip the bottom of the grip sits, mm."""
+    return placement(params)[0]
 
 
 def to_settings_dict(params: GripParams, capture: dict, notes: list[str]) -> dict:
@@ -178,12 +197,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("capture", help="capture JSON exported from the app")
     ap.add_argument("-o", "--output", help="settings JSON to write (default: <capture>_grip.json)")
     ap.add_argument("--pen-diameter", type=float, help="pen diameter in mm (default: generator default)")
+    ap.add_argument("--pen-taper", type=float,
+                    help=f"mm from the pen's point to where the barrel goes straight (default: guess {DEFAULT_TAPER_MM:.0f})")
     ap.add_argument("--stl", action="store_true", help="also build the STL")
     args = ap.parse_args(argv)
 
     try:
         capture = load_capture(args.capture)
-        params, notes = capture_to_params(capture, args.pen_diameter)
+        params, notes = capture_to_params(capture, args.pen_diameter, args.pen_taper)
         out = Path(args.output) if args.output else Path(Path(args.capture).stem + "_grip.json")
         out.write_text(json.dumps(to_settings_dict(params, capture, notes), indent=2))
 

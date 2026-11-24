@@ -48,6 +48,7 @@ function GrooveMarkers({ shape, methods }: { shape: FittedShape; methods?: Recor
   return (
     <>
       {shape.grooves.map((g, i) => {
+        if (g.enabled === false) return null;   // no groove, no marker
         const a = (g.angle * Math.PI) / 180;
         // surface radius at this height (the grip may taper); sit the dot just
         // inside the surface, at the bottom of the groove

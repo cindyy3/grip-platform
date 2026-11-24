@@ -11,7 +11,7 @@ import pytest
 import trimesh
 
 from capture_to_grip import capture_to_params
-from grip_generator import check, fit_length, generate
+from grip_generator import GripParams, check, fit_length, generate
 from sweep_measure import (
     finger_geometry_3d, measure_sweep, sweep_to_capture, triangulate_pen,
 )
@@ -201,3 +201,33 @@ def test_taps_with_their_own_camera_work_like_frame_taps():
     for finger in TRUTH:
         assert b.fingers[finger].source == a.fingers[finger].source
         assert b.fingers[finger].height_mm == pytest.approx(a.fingers[finger].height_mm, abs=0.01)
+
+
+def _thumb_off_pen(radius=0.024):
+    """Index and middle on the pen; thumb clearly seen but resting 24 mm out (on the index)."""
+    points = build_hand()
+    points.update({k: v for k, v in build_hand({"Thumb": TRUTH["Thumb"]}, pad_radius=radius).items()})
+    return points
+
+
+def test_finger_seen_off_the_pen_keeps_its_measured_height():
+    m = measure_sweep(make_sweep(_thumb_off_pen()))
+    thumb = m.fingers["Thumb"]
+    assert thumb.source == "estimated" and thumb.height_known
+    assert thumb.height_mm == pytest.approx(24, abs=1.5)        # truth: 24 mm from the tip
+    assert thumb.angle_deg is None                               # angle/tilt not trusted
+    assert any("24 mm from the pen's center line" in n and "resting on another finger" in n
+               for n in thumb.notes)
+    # the others are still measured on the pen, lined up to a default since the thumb isn't
+    assert m.fingers["Index"].source == m.fingers["Middle"].source == "3d"
+
+
+def test_off_pen_finger_lands_at_its_height_in_the_grip():
+    capture, _ = sweep_to_capture(make_sweep(_thumb_off_pen()))
+    thumb_entry = next(f for f in capture["fingers"] if f["finger"] == "Thumb")
+    assert thumb_entry["source"] == "estimated" and thumb_entry["heightKnown"] is True
+    params, notes = capture_to_params(capture)
+    thumb = params.grooves[0]
+    assert thumb.height == pytest.approx(24, abs=1.5)
+    assert (thumb.angle, thumb.tilt) == (GripParams().grooves[0].angle, GripParams().grooves[0].tilt)
+    assert any("placed at its measured height" in n for n in notes)

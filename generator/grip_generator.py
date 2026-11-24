@@ -20,6 +20,7 @@ class Groove:
     width: float = 14.0    # across the finger pad, mm
     length: float = 20.0   # along the finger pad (the way the finger points), mm
     tilt: float = 0.0      # degrees; 0 = finger along the pen, 90 = across it
+    enabled: bool = True   # False = no groove for this finger (kept so finger order stays the same)
 
     @property
     def half_len(self) -> float:
@@ -43,6 +44,10 @@ class GripParams:
                                      # pen tip when heights are mm from the tip). If set, grooves near
                                      # it may run off the bottom edge as open notches instead of failing.
     min_groove_on_grip: float = 3.0  # with min_bottom: a groove's center must be at least this far up
+    pen_taper_length: float | None = None  # mm from the pen's point to where its barrel goes straight
+                                     # (the nose cone). The grip starts above it so the straight hole
+                                     # fits snugly; if fingers sit lower, all grooves move up together.
+                                     # Same units as groove heights (mm from the tip). None = ignore.
     end_fillet: float = 3.0        # rounds the ends so nothing digs into skin
     min_wall: float = 2.0          # thinnest allowed wall (printability)
     grooves: list[Groove] = field(default_factory=lambda: [
@@ -55,6 +60,31 @@ class GripParams:
     ])
 
 
+DEFAULT_PLAIN_LENGTH = 45.0  # mm, used when every groove is turned off
+
+
+def placement(p: GripParams) -> tuple[float, float]:
+    """(bottom, shift) for an auto-fit grip, in groove-height units (mm from the pen tip).
+
+    shift: how far every groove moves up so no finger sits below the floor
+    (min_bottom / the pen's nose cone). bottom: where the grip starts.
+    """
+    active = [g for g in p.grooves if g.enabled]
+    floors = [f for f in (p.min_bottom, p.pen_taper_length) if f is not None]
+    floor = max(floors) if floors else None
+    shift = 0.0
+    if floor is not None and active:
+        lowest_center = min(g.height for g in active)
+        shift = max(0.0, floor + p.min_groove_on_grip - lowest_center)
+    if not active:
+        return (floor or 0.0), shift
+    lowest = min(g.height + shift - g.half_len for g in active)
+    bottom = lowest - p.margin_below
+    if floor is not None:
+        bottom = max(bottom, floor)
+    return bottom, shift
+
+
 def fit_length(p: GripParams) -> GripParams:
     """If length is None, size the grip to the fingers.
 
@@ -62,18 +92,20 @@ def fit_length(p: GripParams) -> GripParams:
     the lowest finger and ends margin_above over the highest one. Grooves are
     shifted so the bottom of the grip is Z=0.
 
-    If min_bottom is set, the grip never starts below it (e.g. past the pen's
-    writing tip). A finger close to it then gets a groove that runs off the
-    bottom edge, which is fine: it's an open notch.
+    If min_bottom or pen_taper_length is set, the grip never starts below it
+    (past the pen's writing tip, or on the tapered nose cone where a straight
+    hole would be loose). A groove near that floor may run off the bottom edge
+    as an open notch; if a finger sits lower than that, all grooves move up
+    together (spacing kept) so the grip sits on the straight barrel.
     """
-    if p.length is not None or not p.grooves:
+    if p.length is not None:
         return p
-    lowest = min(g.height - g.half_len for g in p.grooves)
-    highest = max(g.height + g.half_len for g in p.grooves)
-    bottom = lowest - p.margin_below
-    if p.min_bottom is not None:
-        bottom = max(bottom, p.min_bottom)
-    grooves = [replace(g, height=g.height - bottom) for g in p.grooves]
+    active = [g for g in p.grooves if g.enabled]
+    if not active:
+        return replace(p, length=DEFAULT_PLAIN_LENGTH)
+    bottom, shift = placement(p)
+    highest = max(g.height + shift + g.half_len for g in active)
+    grooves = [replace(g, height=g.height + shift - bottom) for g in p.grooves]
     length = highest + p.margin_above - bottom
     return replace(p, length=length, grooves=grooves)
 
@@ -84,6 +116,8 @@ def check(p: GripParams) -> list[str]:
     hole_r = (p.pen_diameter - p.interference) / 2
     outer_r = min(p.outer_diameter, p.top_diameter or p.outer_diameter) / 2
     for i, g in enumerate(p.grooves):
+        if not g.enabled:
+            continue
         wall = outer_r - g.depth - hole_r
         if wall < p.min_wall:
             problems.append(f"groove {i}: wall only {wall:.1f} mm (min {p.min_wall})")
@@ -91,13 +125,15 @@ def check(p: GripParams) -> list[str]:
             problems.append(f"groove {i}: length should be >= width (finger pads are longer than wide)")
         if g.height > p.length - g.half_len:
             problems.append(f"groove {i}: runs off the top of the grip")
-        if p.min_bottom is None and g.height < g.half_len:
+        floored = p.min_bottom is not None or p.pen_taper_length is not None
+        if not floored and g.height < g.half_len:
             problems.append(f"groove {i}: runs off the bottom of the grip")
-        if p.min_bottom is not None and g.height < p.min_groove_on_grip:
+        if floored and g.height < p.min_groove_on_grip:
             problems.append(f"groove {i}: finger sits too close to the bottom of the grip "
                             f"(center {g.height:.1f} mm up, needs {p.min_groove_on_grip:.0f})")
-    if p.grooves:
-        plain_top = p.length - max(g.height + g.half_len for g in p.grooves)
+    active = [g for g in p.grooves if g.enabled]
+    if active:
+        plain_top = p.length - max(g.height + g.half_len for g in active)
         if plain_top > p.max_plain_top:
             problems.append(f"{plain_top:.0f} mm of plain grip above the fingers "
                             f"(max {p.max_plain_top:.0f}); shorten length or use length=None")
@@ -135,6 +171,8 @@ def build(p: GripParams) -> cq.Workplane:
 
     # 3. Carve each finger groove by subtracting an ellipsoid
     for g in p.grooves:
+        if not g.enabled:
+            continue
         # outer radius at this height (handles taper)
         r_here = r_bottom + (r_top - r_bottom) * (g.height / p.length)
         dist = r_here + g.width / 2 - g.depth   # cutter center distance from axis

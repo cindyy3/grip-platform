@@ -46,7 +46,7 @@ def test_all_estimated_gives_default_grip(capture):
         f["source"] = "estimated"
     params, notes = capture_to_params(cap)
     # Same as the defaults, except the floor that keeps the grip off the pen tip
-    assert replace(params, min_bottom=None) == GripParams()
+    assert replace(params, min_bottom=None, pen_taper_length=None) == GripParams()
     assert any("No fingers were measured" in n for n in notes)
 
 
@@ -71,10 +71,22 @@ def test_result_passes_checks_and_builds(capture, tmp_path):
 
 
 def test_grip_position_on_pen(capture):
-    params, _ = capture_to_params(capture)
+    params, _ = capture_to_params(capture, pen_taper=0)
     # lowest groove reach: middle at 19.5 minus its half-height, then margin_below
     lowest = min(g.height - g.half_len for g in params.grooves)
     assert grip_start_from_tip(params) == pytest.approx(lowest - params.margin_below)
+
+
+def test_grip_starts_above_nose_cone(capture):
+    params, notes = capture_to_params(capture, pen_taper=14)
+    assert grip_start_from_tip(params) == pytest.approx(14)
+    assert not any("guessed" in n for n in notes)
+
+
+def test_nose_cone_guessed_when_not_entered(capture):
+    params, notes = capture_to_params(capture)
+    assert params.pen_taper_length == 15
+    assert any("nose cone length not entered" in n for n in notes)
 
 
 def test_rejects_non_capture_file(tmp_path):
@@ -148,26 +160,41 @@ def test_grip_never_covers_pen_tip():
     assert grip_start_from_tip(params) >= -1e-9
 
 
-def test_fingers_near_tip_get_open_grooves(tmp_path):
-    # Pads 8 mm from the tip: grooves (about 10 mm tall each way) would reach past
-    # the tip, so they open out at the grip's bottom edge instead of failing.
+def test_fingers_on_nose_cone_move_up_together(tmp_path):
+    # Pads 8 mm from the tip, on a 14 mm nose cone: the grip starts at 14, and every
+    # groove moves up the same amount so the lowest sits 3 mm onto the grip.
     cap = _capture_with_joints()
     for f in cap["fingers"]:
         f["heightMM"] = 8.0
+    cap["fingers"][0]["heightMM"] = 12.0
     cap["joints"] = []   # skip the off-axis check
-    params, notes = capture_to_params(cap)
-    assert grip_start_from_tip(params) == pytest.approx(0)
-    assert any("open at the grip's bottom edge" in n for n in notes)
+    params, notes = capture_to_params(cap, pen_taper=14)
+    assert grip_start_from_tip(params) == pytest.approx(14)
+    fitted = fit_length(params)
+    heights = [g.height for g in fitted.grooves]
+    assert min(heights) == pytest.approx(params.min_groove_on_grip)
+    assert heights[0] - heights[1] == pytest.approx(4)            # spacing kept
+    assert any("moved up 9 mm" in n for n in notes)
+    assert any("open at the bottom edge" in n for n in notes)
     assert check(fit_length(params)) == []
     out = tmp_path / "g.stl"
     generate(params, str(out))
     assert trimesh.load(out).is_watertight
 
 
-def test_finger_right_at_tip_is_a_problem():
+def test_finger_right_at_tip_moves_up_instead_of_failing():
     cap = _capture_with_joints()
     for f in cap["fingers"]:
         f["heightMM"] = 2.0
     cap["joints"] = []
     params, _ = capture_to_params(cap)
-    assert any("too close to the bottom" in p for p in check(fit_length(params)))
+    assert check(fit_length(params)) == []
+
+
+def test_estimated_finger_with_known_height_uses_it(capture):
+    cap = copy.deepcopy(capture)
+    index = next(f for f in cap["fingers"] if f["finger"] == "Index")
+    index.update(source="estimated", heightMM=31.0, heightKnown=True, notes=["resting on another finger"])
+    params, notes = capture_to_params(cap)
+    assert params.grooves[1].height == 31.0          # not the default-spacing 25.2
+    assert any("Index: estimated (default shape, placed at its measured height" in n for n in notes)

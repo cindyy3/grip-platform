@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "generator"))
 from capture_to_grip import (  # noqa: E402
     FINGER_ORDER, capture_to_params, grip_start_from_tip, to_settings_dict, validate_capture,
 )
-from grip_generator import check, fit_length, generate, params_from_dict, params_to_dict  # noqa: E402
+from grip_generator import check, fit_length, generate, params_from_dict, params_to_dict, placement  # noqa: E402
 from sweep3d import SCHEMA as SWEEP_SCHEMA  # noqa: E402
 from sweep_measure import sweep_to_capture  # noqa: E402
 
@@ -242,14 +242,19 @@ def fitted_shape(settings: dict) -> dict:
     """Where things end up on the built grip (the STL's own coordinates: Z=0 at
     the grip's bottom, along the pen). The viewer uses this to place the groove
     markers on the 3D model."""
-    fitted = fit_length(params_from_dict(settings))
+    params = params_from_dict(settings)
+    fitted = fit_length(params)
+    start, shift = placement(params) if params.length is None else (0.0, 0.0)
     return {
         "lengthMM": round(fitted.length, 2),
+        "gripStartMM": round(start, 2),      # where the grip's bottom sits, mm from the pen's point
+        "shiftedUpMM": round(shift, 2),      # how far all grooves moved up to clear the nose cone
         "outerDiameter": fitted.outer_diameter,
         "topDiameter": fitted.top_diameter or fitted.outer_diameter,
         "penDiameter": fitted.pen_diameter,
         "grooves": [{"height": round(g.height, 2), "angle": g.angle, "depth": g.depth,
-                     "width": g.width, "length": g.length, "tilt": g.tilt} for g in fitted.grooves],
+                     "width": g.width, "length": g.length, "tilt": g.tilt, "enabled": g.enabled}
+                    for g in fitted.grooves],
     }
 
 

@@ -158,6 +158,13 @@ export default function GripView({ id }: { id: string }) {
                   : `${shown?.fitted.lengthMM.toFixed(0) ?? "?"} mm long, ${shown?.fitted.outerDiameter ?? "?"} mm thick. `
                     + "Drag to rotate, scroll to zoom. Dots: green = 3D, blue = 2D, orange = estimated."}
               </div>
+              {shown && (shown.fitted.shiftedUpMM ?? 0) > 0.5 && (
+                <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                  All grooves moved up {shown.fitted.shiftedUpMM!.toFixed(0)} mm so the grip starts above the
+                  pen&apos;s nose cone ({shown.fitted.gripStartMM!.toFixed(0)} mm from the point). Finger spacing is kept;
+                  the height sliders still show where the fingers were measured.
+                </p>
+              )}
               {problems.length > 0 && (
                 <div className="mt-2 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">
                   <p className="font-medium">This design can&apos;t be printed as is{edited && lastGood ? " (showing the last version that worked)" : ""}:</p>

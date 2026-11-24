@@ -230,3 +230,21 @@ def test_approving_again_replaces_the_approved_design(client, capture):
     detail = client.get(f"/grips/{gid}").json()
     assert detail["approvedSettings"]["grooves"][0]["depth"] == 3.5
     assert detail["approvedFitted"]["grooves"][0]["depth"] == 3.5
+
+
+def test_preview_with_a_groove_turned_off(client, capture):
+    gid = client.post("/captures", json=capture).json()["id"]
+    settings = client.get(f"/grips/{gid}").json()["settings"]
+    settings["grooves"][0]["enabled"] = False
+    body = client.post(f"/grips/{gid}/preview", json=settings).json()
+    assert body["problems"] == []
+    assert [g["enabled"] for g in body["fitted"]["grooves"]] == [False, True, True]
+
+
+def test_nose_cone_moves_grip_up_in_preview(client, capture):
+    gid = client.post("/captures", json=capture).json()["id"]
+    settings = client.get(f"/grips/{gid}").json()["settings"]
+    settings["pen_taper_length"] = 40
+    fitted = client.post(f"/grips/{gid}/preview", json=settings).json()["fitted"]
+    assert fitted["gripStartMM"] == pytest.approx(40)
+    assert fitted["shiftedUpMM"] > 0
