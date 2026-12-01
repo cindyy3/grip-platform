@@ -1,0 +1,21 @@
+# Local services for grip-platform. Start with:  docker compose up -d
+# (Just the database for now; the API, worker and web app get added later.)
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: grip
+      POSTGRES_PASSWORD: grip          # local development only
+      POSTGRES_DB: grip
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # keeps the data when the container restarts
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grip -d grip"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:
