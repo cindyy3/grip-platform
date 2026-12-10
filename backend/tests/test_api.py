@@ -6,16 +6,22 @@ from pathlib import Path
 import pytest
 import trimesh
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 
-from backend.main import app
+from backend.db import Approval, Grip, Scan
+from backend.main import app, get_session
 
 SAMPLE = Path(__file__).resolve().parents[2] / "generator" / "examples" / "captures" / "sample_capture.json"
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, session):
+    """The API, with STLs in a temp folder and records in the test database
+    (each test's rows are rolled back afterwards; see conftest.py)."""
     monkeypatch.setenv("GRIP_DATA_DIR", str(tmp_path))
-    return TestClient(app)
+    app.dependency_overrides[get_session] = lambda: session
+    yield TestClient(app)
+    app.dependency_overrides.clear()
 
 
 @pytest.fixture
@@ -27,7 +33,7 @@ def test_health(client):
     assert client.get("/health").json() == {"ok": True}
 
 
-def test_upload_builds_grip(client, capture, tmp_path):
+def test_upload_builds_grip(client, capture, tmp_path, session):
     r = client.post("/captures", json=capture)
     assert r.status_code == 200, r.text
     body = r.json()
@@ -37,10 +43,12 @@ def test_upload_builds_grip(client, capture, tmp_path):
     assert body["gripLengthMM"] > 0
     assert body["startFromTipMM"] >= 0
 
-    # files saved
+    # saved in the database: the scan as sent, and the grip made from it
     cid = body["id"]
-    assert (tmp_path / "captures" / f"{cid}.json").exists()
-    assert (tmp_path / "grips" / f"{cid}.json").exists()
+    assert session.get(Scan, cid).data == capture
+    grip = session.get(Grip, cid)
+    assert grip.scan_id == cid and grip.summary["id"] == cid
+    assert grip.stl_path == f"grips/{cid}.stl" and (tmp_path / grip.stl_path).exists()
 
     # STL downloadable and valid
     stl = client.get(body["stlURL"])
@@ -55,10 +63,9 @@ def test_upload_lists_capture(client, capture):
     assert cid in client.get("/captures").json()["captures"]
 
 
-def test_pen_diameter_param(client, capture, tmp_path):
+def test_pen_diameter_param(client, capture, session):
     cid = client.post("/captures", params={"pen_diameter": 10.5}, json=capture).json()["id"]
-    settings = json.loads((tmp_path / "grips" / f"{cid}.json").read_text())
-    assert settings["pen_diameter"] == 10.5
+    assert session.get(Grip, cid).settings["pen_diameter"] == 10.5
 
 
 def test_rejects_non_capture(client):
@@ -92,24 +99,27 @@ def _sim_sweep():
     return make_sweep()
 
 
-def test_sweep_upload_builds_grip_with_3d_fingers(client, tmp_path):
+def test_sweep_upload_builds_grip_with_3d_fingers(client, session):
     r = client.post("/sweeps", json=_sim_sweep())
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["methods"] == {"Thumb": "3d", "Index": "3d", "Middle": "3d"}
     assert any("Pen measured" in n for n in body["notes"])
     assert body["problems"] == []
-    assert (tmp_path / "sweeps" / f"{body['id']}.json").exists()
+    assert session.get(Scan, body["id"]).kind == "sweep"
     assert client.get(body["stlURL"]).status_code == 200
 
 
-def test_sweep_without_pen_taps_is_rejected_but_saved(client, tmp_path):
+def test_sweep_without_pen_taps_is_rejected_but_saved(client, session):
     sweep = _sim_sweep()
     del sweep["pen"]
     r = client.post("/sweeps", json=sweep)
     assert r.status_code == 422
     assert "pen taps" in r.json()["detail"]
-    assert len(list((tmp_path / "sweeps").glob("*.json"))) == 1
+    # the scan is kept for inspection, but no grip was made from it
+    scan_id = r.json()["detail"].split("saved as sweep ")[1].rstrip(")")
+    assert session.get(Scan, scan_id) is not None
+    assert session.get(Grip, scan_id) is None
 
 
 def test_quick_capture_reports_2d_methods(client, capture):
@@ -221,7 +231,7 @@ def test_dashboard_can_post_previews(client):
     assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
 
-def test_approving_again_replaces_the_approved_design(client, capture):
+def test_approving_again_uses_the_newest_and_keeps_history(client, capture, session, tmp_path):
     gid = client.post("/captures", json=capture).json()["id"]
     settings = client.get(f"/grips/{gid}").json()["settings"]
     for depth in (3.0, 3.5):
@@ -230,6 +240,31 @@ def test_approving_again_replaces_the_approved_design(client, capture):
     detail = client.get(f"/grips/{gid}").json()
     assert detail["approvedSettings"]["grooves"][0]["depth"] == 3.5
     assert detail["approvedFitted"]["grooves"][0]["depth"] == 3.5
+    assert detail["approvalCount"] == 2
+    # both versions kept, each with its own STL file
+    rows = session.scalars(select(Approval).where(Approval.grip_id == gid).order_by(Approval.id)).all()
+    assert [a.settings["grooves"][0]["depth"] for a in rows] == [3.0, 3.5]
+    assert len({a.stl_path for a in rows}) == 2 and all((tmp_path / a.stl_path).exists() for a in rows)
+
+
+def test_refused_approval_saves_nothing(client, capture, session):
+    gid = client.post("/captures", json=capture).json()["id"]
+    settings = client.get(f"/grips/{gid}").json()["settings"]
+    settings["outer_diameter"] = 12
+    assert client.post(f"/grips/{gid}/approve", json=settings).status_code == 422
+    assert session.scalar(select(func.count()).select_from(Approval)) == 0
+    assert client.get(f"/grips/{gid}.approved.stl").status_code == 404
+
+
+def test_imported_grip_without_summary_still_lists(client, session, tmp_path):
+    """Grips imported from old files may have no summary or STL."""
+    session.add(Scan(id="20261120-160332-5ed30d", kind="capture", data={}))
+    session.add(Grip(id="20261120-160332-5ed30d", scan_id="20261120-160332-5ed30d",
+                     settings={"pen_diameter": 8, "grooves": []}))
+    session.flush()
+    (item,) = client.get("/grips").json()["grips"]
+    assert item["kind"] == "capture" and item["problems"] == [] and item["stlURL"] is None
+    assert client.get("/grips/20261120-160332-5ed30d").json()["summary"] is None
 
 
 def test_preview_with_a_groove_turned_off(client, capture):

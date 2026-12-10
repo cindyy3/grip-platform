@@ -7,11 +7,11 @@ Run from the repo root (venv active):
 It prints the address to type into the app (your Mac's address on the Wi-Fi).
 Then open http://localhost:8000/docs to try the API in a browser.
 
-Everything is saved under backend/data/ (kept out of git):
-    data/captures/<id>.json   what the app sent (quick 2D capture)
-    data/sweeps/<id>.json     what the app sent (3D sweep)
-    data/grips/<id>.json      grip settings made from it
-    data/grips/<id>.stl       the 3D model
+Records live in Postgres (start it with: docker compose up -d; see backend/db.py):
+    scans       what the app sent (quick 2D capture or 3D sweep)
+    grips       grip settings made from it, plus the build summary
+    approvals   every approved version of a design
+STL files are saved under backend/data/ (kept out of git); rows store their paths.
 
 Note: this listens on your whole Wi-Fi network with no login. Fine for
 development at home; a hosted version would need logins and https.
@@ -28,9 +28,13 @@ import subprocess
 import sys
 import uuid
 
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from sqlalchemy import exists, select
+from sqlalchemy.orm import Session
+
+from backend.db import Approval, Grip, Scan, make_session_factory
 
 # The generator code lives in ../generator (not an installed package), so make it importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "generator"))
@@ -54,8 +58,24 @@ app.add_middleware(
 
 
 def data_dir() -> Path:
-    """Where files are saved. Override with the GRIP_DATA_DIR environment variable (tests do)."""
+    """Where STL files are saved. Override with the GRIP_DATA_DIR environment variable (tests do)."""
     return Path(os.environ.get("GRIP_DATA_DIR", Path(__file__).resolve().parent / "data"))
+
+
+_session_factory = None
+
+
+def get_session():
+    """One database session per request (FastAPI dependency; tests swap it out)."""
+    global _session_factory
+    if _session_factory is None:
+        _session_factory = make_session_factory()
+    with _session_factory() as session:
+        yield session
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 def new_id() -> str:
@@ -71,7 +91,8 @@ def health():
 @app.post("/captures")
 def upload_capture(capture: dict = Body(...),
                    pen_diameter: float | None = Query(None, gt=3, lt=40,
-                                                      description="pen diameter in mm")):
+                                                      description="pen diameter in mm"),
+                   db: Session = Depends(get_session)):
     """Save a capture, convert it to a grip, build the STL, and return a summary.
 
     A plain `def` (not async): FastAPI runs it in a worker thread, so a slow
@@ -79,31 +100,30 @@ def upload_capture(capture: dict = Body(...),
     """
     # Save first, so a capture that fails to convert can still be inspected later.
     capture_id = new_id()
-    captures_dir = data_dir() / "captures"
-    captures_dir.mkdir(parents=True, exist_ok=True)
-    (captures_dir / f"{capture_id}.json").write_text(json.dumps(capture, indent=2))
+    db.add(Scan(id=capture_id, kind="capture", data=capture))
+    db.commit()
 
     try:
         validate_capture(capture, source="upload")
         params, notes = capture_to_params(capture, pen_diameter)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=f"{e} (saved as capture {capture_id})")
-    return build_grip(capture_id, capture, params, notes, kind="capture")
+    return build_grip(db, capture_id, capture, params, notes, kind="capture")
 
 
 @app.post("/sweeps")
 def upload_sweep(sweep: dict = Body(...),
                  pen_diameter: float | None = Query(None, gt=3, lt=40,
-                                                    description="pen diameter in mm")):
+                                                    description="pen diameter in mm"),
+                 db: Session = Depends(get_session)):
     """Save a 3D sweep (with pen taps), measure the fingers in 3D (falling back to
     2D, then defaults), build the grip, and return a summary."""
     sweep_id = new_id()
-    sweeps_dir = data_dir() / "sweeps"
-    sweeps_dir.mkdir(parents=True, exist_ok=True)
-    (sweeps_dir / f"{sweep_id}.json").write_text(json.dumps(sweep))
+    db.add(Scan(id=sweep_id, kind="sweep", data=sweep))
+    db.commit()
 
     try:
-        if not isinstance(sweep, dict) or sweep.get("schema") != SWEEP_SCHEMA:
+        if sweep.get("schema") != SWEEP_SCHEMA:
             raise ValueError(f"expected schema '{SWEEP_SCHEMA}'. Is this a GripCapture sweep?")
         if not sweep.get("frames"):
             raise ValueError("the sweep has no frames")
@@ -111,15 +131,14 @@ def upload_sweep(sweep: dict = Body(...),
         params, notes = capture_to_params(capture, pen_diameter)
     except (ValueError, KeyError, IndexError) as e:
         raise HTTPException(status_code=422, detail=f"{e} (saved as sweep {sweep_id})")
-    return build_grip(sweep_id, capture, params, sweep_notes + notes, kind="sweep")
+    return build_grip(db, sweep_id, capture, params, sweep_notes + notes, kind="sweep")
 
 
-def build_grip(capture_id: str, capture: dict, params, notes: list[str], kind: str) -> dict:
-    """Shared by /captures and /sweeps: save settings, build the STL, summarize."""
+def build_grip(db: Session, capture_id: str, capture: dict, params, notes: list[str], kind: str) -> dict:
+    """Shared by /captures and /sweeps: build the STL, summarize, save the grip row.
+    The grip has the same id as its scan."""
     grips_dir = data_dir() / "grips"
     grips_dir.mkdir(parents=True, exist_ok=True)
-    (grips_dir / f"{capture_id}.json").write_text(
-        json.dumps(to_settings_dict(params, capture, notes), indent=2))
 
     fitted = fit_length(params)
     problems = check(fitted)
@@ -144,17 +163,20 @@ def build_grip(capture_id: str, capture: dict, params, notes: list[str], kind: s
         "startFromTipMM": round(grip_start_from_tip(params), 1) + 0.0,
         "stlURL": f"/grips/{capture_id}.stl" if not problems else None,
     }
-    # Saved so the dashboard can list grips without recomputing anything.
-    (grips_dir / f"{capture_id}.summary.json").write_text(json.dumps(summary, indent=2))
+    # Summary saved so the dashboard can list grips without recomputing anything.
+    db.add(Grip(id=capture_id, scan_id=capture_id,
+                settings=to_settings_dict(params, capture, notes), summary=summary,
+                stl_path=f"grips/{stl_path.name}" if not problems else None))
+    db.commit()
     return summary
 
 
 @app.get("/captures")
-def list_captures(limit: int = 20):
-    """Most recent capture ids, newest first."""
-    folder = data_dir() / "captures"
-    ids = sorted((p.stem for p in folder.glob("*.json")), reverse=True) if folder.exists() else []
-    return {"captures": ids[:limit]}
+def list_captures(limit: int = 20, db: Session = Depends(get_session)):
+    """Most recent quick-capture ids, newest first."""
+    ids = db.scalars(select(Scan.id).where(Scan.kind == "capture")
+                     .order_by(Scan.created_at.desc(), Scan.id.desc()).limit(limit)).all()
+    return {"captures": list(ids)}
 
 
 # Ids look like 20261120-235204-ecff9d. Checking the exact shape means a request
@@ -164,76 +186,91 @@ PREVIEW_KEY = re.compile(r"^[0-9a-f]{16}$")
 
 
 @app.get("/grips/{name}.stl")
-def download_stl(name: str):
-    """The original grip (<id>.stl) or the approved one (<id>.approved.stl)."""
+def download_stl(name: str, db: Session = Depends(get_session)):
+    """The original grip (<id>.stl) or its latest approved version (<id>.approved.stl)."""
     grip_id = name.removesuffix(".approved")
     if not GRIP_ID.match(grip_id):
         raise HTTPException(status_code=400, detail="bad id")
-    path = data_dir() / "grips" / f"{name}.stl"
-    if not path.exists():
+    if name.endswith(".approved"):
+        latest = _latest_approval(db, grip_id)
+        rel = latest.stl_path if latest else None
+    else:
+        grip = db.get(Grip, grip_id)
+        rel = grip.stl_path if grip else None
+    path = data_dir() / rel if rel else None
+    if path is None or not path.exists():
         raise HTTPException(status_code=404, detail="no STL for that id")
     return FileResponse(path, media_type="model/stl", filename=f"grip-{name}.stl")
 
 
 # ---------- Dashboard ----------
 # The web dashboard (web/) lists grips, shows them in 3D, and lets a therapist
-# adjust a design, preview it, and approve it. Approved designs are saved next
-# to the original (<id>.approved.json / .stl); the original is never changed.
+# adjust a design, preview it, and approve it. Each approval is a new row (so
+# earlier approvals stay as history); the original design is never changed.
 
-def _grip_dir_for(grip_id: str) -> Path:
+def _grip_or_404(db: Session, grip_id: str) -> Grip:
     if not GRIP_ID.match(grip_id):
         raise HTTPException(status_code=400, detail="bad id")
-    grips_dir = data_dir() / "grips"
-    if not (grips_dir / f"{grip_id}.json").exists():
+    grip = db.get(Grip, grip_id)
+    if grip is None:
         raise HTTPException(status_code=404, detail="no grip with that id")
-    return grips_dir
+    return grip
 
 
-def _created_at(grip_id: str) -> str:
-    return datetime.strptime(grip_id[:15], "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc).isoformat()
+def _latest_approval(db: Session, grip_id: str) -> Approval | None:
+    return db.scalars(select(Approval).where(Approval.grip_id == grip_id)
+                      .order_by(Approval.approved_at.desc(), Approval.id.desc()).limit(1)).first()
 
 
-def _read_json(path: Path) -> dict | None:
-    return json.loads(path.read_text()) if path.exists() else None
+def _approved_settings(a: Approval) -> dict:
+    """Approved settings as the dashboard expects them (it uses _approved_at to
+    know when the approved STL changed)."""
+    return {**a.settings, "_approved_at": _iso(a.approved_at), "_based_on": a.grip_id}
+
+
+def _stl_url(grip: Grip) -> str | None:
+    return f"/grips/{grip.id}.stl" if grip.stl_path and (data_dir() / grip.stl_path).exists() else None
 
 
 @app.get("/grips")
-def list_grips():
+def list_grips(db: Session = Depends(get_session)):
     """All grips, newest first, with what the dashboard's list needs."""
-    grips_dir = data_dir() / "grips"
+    approved = exists().where(Approval.grip_id == Grip.id)
+    rows = db.execute(select(Grip, Scan.kind, approved.label("approved"))
+                      .join(Scan, Scan.id == Grip.scan_id)
+                      .order_by(Grip.created_at.desc(), Grip.id.desc())).all()
     items = []
-    if grips_dir.exists():
-        ids = sorted((p.stem for p in grips_dir.glob("*.json") if GRIP_ID.match(p.stem)), reverse=True)
-        for grip_id in ids:
-            summary = _read_json(grips_dir / f"{grip_id}.summary.json") or {}
-            items.append({
-                "id": grip_id,
-                "kind": summary.get("kind", "capture"),
-                "createdAt": _created_at(grip_id),
-                "methods": summary.get("methods"),
-                "gripLengthMM": summary.get("gripLengthMM"),
-                "problems": summary.get("problems", []),
-                "approved": (grips_dir / f"{grip_id}.approved.json").exists(),
-                "stlURL": f"/grips/{grip_id}.stl" if (grips_dir / f"{grip_id}.stl").exists() else None,
-            })
+    for grip, kind, is_approved in rows:
+        summary = grip.summary or {}
+        items.append({
+            "id": grip.id,
+            "kind": kind,
+            "createdAt": _iso(grip.created_at),
+            "methods": summary.get("methods"),
+            "gripLengthMM": summary.get("gripLengthMM"),
+            "problems": summary.get("problems", []),
+            "approved": bool(is_approved),
+            "stlURL": _stl_url(grip),
+        })
     return {"grips": items}
 
 
 @app.get("/grips/{grip_id}")
-def get_grip(grip_id: str):
+def get_grip(grip_id: str, db: Session = Depends(get_session)):
     """One grip: its settings (the sliders start from these), notes, and files."""
-    grips_dir = _grip_dir_for(grip_id)
-    approved = _read_json(grips_dir / f"{grip_id}.approved.json")
-    settings = _read_json(grips_dir / f"{grip_id}.json")
+    grip = _grip_or_404(db, grip_id)
+    latest = _latest_approval(db, grip_id)
+    approved = _approved_settings(latest) if latest else None
     return {
-        "id": grip_id,
-        "createdAt": _created_at(grip_id),
-        "summary": _read_json(grips_dir / f"{grip_id}.summary.json"),
-        "settings": settings,
-        "fitted": fitted_shape(settings),
+        "id": grip.id,
+        "createdAt": _iso(grip.created_at),
+        "summary": grip.summary,
+        "settings": grip.settings,
+        "fitted": fitted_shape(grip.settings),
         "approvedFitted": fitted_shape(approved) if approved else None,
         "approvedSettings": approved,
-        "stlURL": f"/grips/{grip_id}.stl" if (grips_dir / f"{grip_id}.stl").exists() else None,
+        "approvalCount": len(grip.approvals),
+        "stlURL": _stl_url(grip),
         "approvedStlURL": f"/grips/{grip_id}.approved.stl" if approved else None,
     }
 
@@ -266,13 +303,13 @@ def _params_or_422(settings: dict):
 
 
 @app.post("/grips/{grip_id}/preview")
-def preview_grip(grip_id: str, settings: dict = Body(...)):
+def preview_grip(grip_id: str, settings: dict = Body(...), db: Session = Depends(get_session)):
     """Check and build adjusted settings without saving them as the grip's design.
 
     Previews are cached by a hash of the settings: dragging a slider back to a
     value you already tried returns instantly instead of rebuilding the STL.
     """
-    _grip_dir_for(grip_id)
+    _grip_or_404(db, grip_id)
     params = _params_or_422(settings)
     fitted = fit_length(params)
     problems = check(fitted)
@@ -304,19 +341,22 @@ def download_preview(key: str):
 
 
 @app.post("/grips/{grip_id}/approve")
-def approve_grip(grip_id: str, settings: dict = Body(...)):
-    """Save adjusted settings as the approved design and build its STL.
-    Refuses designs that fail the generator's checks."""
-    grips_dir = _grip_dir_for(grip_id)
+def approve_grip(grip_id: str, settings: dict = Body(...), db: Session = Depends(get_session)):
+    """Save adjusted settings as a new approved version and build its STL.
+    Earlier approvals are kept. Refuses designs that fail the generator's checks."""
+    _grip_or_404(db, grip_id)
     params = _params_or_422(settings)
     problems = check(fit_length(params))
     if problems:
         raise HTTPException(status_code=422, detail={"problems": problems})
-    approved = params_to_dict(params)
-    approved["_approved_at"] = datetime.now(timezone.utc).isoformat()
-    approved["_based_on"] = grip_id
-    (grips_dir / f"{grip_id}.approved.json").write_text(json.dumps(approved, indent=2))
-    generate(params, str(grips_dir / f"{grip_id}.approved.stl"))
+    # Each version gets its own STL file, so history isn't overwritten.
+    # The row is only saved once the STL exists.
+    grips_dir = data_dir() / "grips"
+    grips_dir.mkdir(parents=True, exist_ok=True)
+    stl = grips_dir / f"{grip_id}.approved-{uuid.uuid4().hex[:8]}.stl"
+    generate(params, str(stl))
+    db.add(Approval(grip_id=grip_id, settings=params_to_dict(params), stl_path=f"grips/{stl.name}"))
+    db.commit()
     return {"stlURL": f"/grips/{grip_id}.approved.stl"}
 
 
@@ -350,5 +390,5 @@ if __name__ == "__main__":
     print("\nIn the GripCapture app, use one of these as the Mac address:")
     for addr in lan_addresses() or ["(couldn't detect, check System Settings > Wi-Fi > Details)"]:
         print(f"   {addr}:{port}")
-    print(f"Files are saved in {data_dir()}\n")
+    print(f"STL files are saved in {data_dir()}; records in Postgres (docker compose up -d)\n")
     uvicorn.run(app, host="0.0.0.0", port=port)
